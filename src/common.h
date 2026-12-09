@@ -26,3 +26,11 @@ constexpr int MAX_WIEZNIOW = P1_POJEMNOSC + P2_POJEMNOSC + P3_POJEMNOSC; // 230
 constexpr int LICZBA_IZOLATEK = 2;
 constexpr int POJEMNOSC_SALI_WIDZEN = 10;
 constexpr int DOMYSLNY_MAX_PROCESOW = 300;
+
+// Parametry do generowania kluczy IPC przez ftok()
+constexpr const char *FTOK_SCIEZKA = "Makefile";
+constexpr char FTOK_SHM = 'P';          // Pamięć dzielona
+constexpr char FTOK_SEM = 'S';          // Zestaw semaforów
+constexpr char FTOK_MSG_KONTROLA = 'K'; // Kolejka do Kontroli bezpieczeństwa
+constexpr char FTOK_MSG_MAGAZYN = 'M';  // Kolejka do Magazynu
+constexpr char FTOK_MSG_KUCHARZ = 'C';  // Kolejka do Kucharza
