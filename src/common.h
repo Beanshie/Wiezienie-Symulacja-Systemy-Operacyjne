@@ -45,3 +45,48 @@ inline key_t generuj_klucz(char id_projektu)
     }
     return klucz;
 }
+
+struct Cela
+{
+    int pojemnosc;
+    int zajete;
+};
+
+struct RekordWieznia
+{
+    bool aktywny;
+    pid_t pid;
+    int pietro;
+    int nr_celi;
+    int nagrody;
+    bool zakaz_kantyny;
+    bool w_izolatce;
+};
+
+struct PamiecDzielona
+{
+    int dzien_symulacji;
+    int dzien_tygodnia;
+    int godzina;
+    int minuta;
+
+    bool symulacja_trwa;
+    bool blokada_odwiedzin;
+    bool blokada_kantyny;
+    bool ewakuacja;
+
+    pid_t pid_dyrektor;
+    pid_t pid_kontrola;
+    pid_t pid_magazyn;
+    pid_t pid_kucharz;
+    pid_t pgid_wiezniowie;
+    Cela cele_p1[P1_LICZBA_CEL];
+    Cela cele_p2[P2_LICZBA_CEL];
+    Cela cele_p3[P3_LICZBA_CEL];
+
+    int zajete_izolatki;
+    int aktywni_na_pietrze[3];
+    int aktywne_procesy;
+
+    RekordWieznia wiezniowie[MAX_WIEZNIOW];
+};
