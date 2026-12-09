@@ -96,16 +96,17 @@ struct PamiecDzielona
     RekordWieznia wiezniowie[MAX_WIEZNIOW];
 };
 
+// Indeksy semaforów w tablicy Systemu V
 enum Semafor
 {
-    SEM_SHM = 0,
-    SEM_LOG = 1,
-    SEM_SALA_WIDZEN = 2,
-    SEM_TEL_P1 = 3,
-    SEM_TEL_P2 = 4,
-    SEM_EWAK_P2 = 5,
-    SEM_EWAK_P3 = 6,
-    LICZBA_SEMAFOROW
+    SEM_SHM = 0,         // Muteks dostępu do pamięci dzielonej (start: 1)
+    SEM_LOG = 1,         // Muteks zapisu do pliku raportu (start: 1)
+    SEM_SALA_WIDZEN = 2, // Semafor sali widzeń (start: 10)
+    SEM_TEL_P1 = 3,      // Linia telefoniczna 1. piętra (start: 1)
+    SEM_TEL_P2 = 4,      // Linia telefoniczna 2. piętra (start: 1)
+    SEM_EWAK_P2 = 5,     // Bramka ewakuacji dla 2. piętra (start: 0)
+    SEM_EWAK_P3 = 6,     // Bramka ewakuacji dla 3. piętra (start: 0)
+    LICZBA_SEMAFOROW     // Automatyczny rozmiar tablicy semaforów (7)
 };
 
 struct Komunikat
