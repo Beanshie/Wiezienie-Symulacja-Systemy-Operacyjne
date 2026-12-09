@@ -95,3 +95,19 @@ struct PamiecDzielona
     // Rejestr osadzonych
     RekordWieznia wiezniowie[MAX_WIEZNIOW];
 };
+
+enum Semafor
+{
+    SEM_SHM = 0,
+    SEM_LOG = 1,
+    SEM_SALA_WIDZEN = 2,
+    SEM_TEL_P1 = 3,
+    SEM_TEL_P2 = 4,
+    SEM_EWAK_P2 = 5,
+    SEM_EWAK_P3 = 6,
+    LICZBA_SEMAFOROW
+};
+
+struct Komunikat
+{
+};
