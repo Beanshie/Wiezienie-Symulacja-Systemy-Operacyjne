@@ -9,6 +9,9 @@
 #include <sys/msg.h>
 #include <unistd.h>
 #include <cerrno>
+#include <fcntl.h>
+#include <cstdarg>
+#include <cstring>
 
 // Liczba cel
 constexpr int P1_CELE_6OS = 10;
