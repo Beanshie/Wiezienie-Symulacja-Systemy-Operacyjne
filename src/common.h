@@ -111,4 +111,9 @@ enum Semafor
 
 struct Komunikat
 {
+    long mtype;
+    pid_t nadawca_pid;
+    int cel_id;
+    int typ_zdarzenia;
+    char opis[128];
 };
