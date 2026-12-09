@@ -34,3 +34,14 @@ constexpr char FTOK_SEM = 'S';          // Zestaw semaforów
 constexpr char FTOK_MSG_KONTROLA = 'K'; // Kolejka do Kontroli bezpieczeństwa
 constexpr char FTOK_MSG_MAGAZYN = 'M';  // Kolejka do Magazynu
 constexpr char FTOK_MSG_KUCHARZ = 'C';  // Kolejka do Kucharza
+
+inline key_t generuj_klucz(char id_projektu)
+{
+    key_t klucz = ftok(FTOK_SCIEZKA, id_projektu);
+    if (klucz == -1)
+    {
+        perror("Blad ftok");
+        exit(EXIT_FAILURE);
+    }
+    return klucz;
+}
