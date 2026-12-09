@@ -33,7 +33,7 @@ bool semafor_op(int sem_id, int nr_semafora, short operacja)
 
     if (semop(sem_id, &sb, 1) == -1)
     {
-        if (errno = EINTR)
+        if (errno == EINTR)
         {
             return false;
         }
