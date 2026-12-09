@@ -65,28 +65,33 @@ struct RekordWieznia
 
 struct PamiecDzielona
 {
+    // Zegar wirtualny
     int dzien_symulacji;
-    int dzien_tygodnia;
+    int dzien_tygodnia; // 0 = Poniedziałek ... 6 = Niedziela
     int godzina;
     int minuta;
 
+    // Flagi sterujące i sygnały 1-3
     bool symulacja_trwa;
-    bool blokada_odwiedzin;
-    bool blokada_kantyny;
-    bool ewakuacja;
+    bool blokada_odwiedzin; // Sygnał 1 (SIGUSR1)
+    bool blokada_kantyny;   // Sygnał 2 (SIGUSR2)
+    bool ewakuacja;         // Sygnał 3 (SIGRTMIN)
 
+    // PID-y obsługi i grupa procesów więźniów
     pid_t pid_dyrektor;
     pid_t pid_kontrola;
     pid_t pid_magazyn;
     pid_t pid_kucharz;
     pid_t pgid_wiezniowie;
+
+    // Stan cel, izolatek i liczniki procesów
     Cela cele_p1[P1_LICZBA_CEL];
     Cela cele_p2[P2_LICZBA_CEL];
     Cela cele_p3[P3_LICZBA_CEL];
-
     int zajete_izolatki;
-    int aktywni_na_pietrze[3];
+    int aktywni_na_pietrze[3]; // Indeksy 0, 1, 2 dla pięter 1, 2, 3
     int aktywne_procesy;
 
+    // Rejestr osadzonych
     RekordWieznia wiezniowie[MAX_WIEZNIOW];
 };
