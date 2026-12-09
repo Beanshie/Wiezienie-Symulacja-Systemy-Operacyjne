@@ -4,6 +4,10 @@
 #include <sys/ipc.h>
 #include <cstdio>
 #include <cstdlib>
+#include <sys/shm.h>
+#include <sys/sem.h>
+#include <sys/msg.h>
+#include <unistd.h>
 
 // Liczba cel
 constexpr int P1_CELE_6OS = 10;
