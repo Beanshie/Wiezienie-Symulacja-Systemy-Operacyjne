@@ -109,11 +109,12 @@ enum Semafor
     LICZBA_SEMAFOROW     // Automatyczny rozmiar tablicy semaforów (7)
 };
 
+// Struktura komunikatu do kolejek Systemu V (msgsnd / msgrcv)
 struct Komunikat
 {
-    long mtype;
-    pid_t nadawca_pid;
-    int cel_id;
-    int typ_zdarzenia;
-    char opis[128];
+    long mtype;        // Typ komunikatu (musi być > 0)
+    pid_t nadawca_pid; // PID procesu wysyłającego zgłoszenie
+    int cel_id;        // Indeks lub PID więźnia, którego dotyczy sprawa
+    int typ_zdarzenia; // Kod akcji (np. depozyt, zakupy, paczka, list, kontrola)
+    char opis[128];    // Dodatkowe dane tekstowe (bez std::string)
 };
