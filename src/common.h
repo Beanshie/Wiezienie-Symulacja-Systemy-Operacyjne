@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <cstdarg>
 #include <cstring>
+#include <climits>
 
 // Liczba cel
 constexpr int P1_CELE_6OS = 10;
