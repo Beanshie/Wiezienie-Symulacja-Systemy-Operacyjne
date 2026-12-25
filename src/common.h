@@ -121,4 +121,4 @@ struct Komunikat
 void sprawdz_blad(int wynik, const char *komunikat);
 bool semafor_op(int sem_id, int nr_semafora, short operacja);
 void loguj(int sem_id, const PamiecDzielona *shm, const char *rola, const char *format, ...);
-inline key_t generuj_klucz(char id_projektu);
+key_t generuj_klucz(char id_projektu);

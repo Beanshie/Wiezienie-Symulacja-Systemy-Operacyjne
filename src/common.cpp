@@ -1,7 +1,7 @@
 #include "common.h"
 
 // Generuje unikalny klucz IPC (ftok) z pliku bazowego i znaku projektu; przy błędzie kończy proces
-inline key_t generuj_klucz(char id_projektu)
+key_t generuj_klucz(char id_projektu)
 {
     key_t klucz = ftok(FTOK_SCIEZKA, id_projektu);
     if (klucz == -1)

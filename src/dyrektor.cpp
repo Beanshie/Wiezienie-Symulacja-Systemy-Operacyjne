@@ -109,10 +109,75 @@ Konfiguracja parsuj_argumenty(int argc, char *argv[])
     return konf;
 }
 
+<<<<<<< HEAD
 int main(int argc, char *argv[])
 {
     Konfiguracja konf = parsuj_argumenty(argc, argv);
     printf("Start: days=%d, tick=%d, max_inmates=%d, test=%d\n",
            konf.days, konf.tick, konf.max_inmates, konf.test);
+=======
+// Deklaracja senum (na Linuxie nie ma gotowej takiej unii)
+union semun
+{
+    int val;
+    struct semid_ds *buf;
+    unsigned short *array;
+};
+
+// Paczka identyfikatorów IPC; domyślnie -1 oznacza „jeszcze nie utworzono”
+struct ZasobyIPC
+{
+    int shm_id = -1;
+    int sem_id = -1;
+    int msg_kontrola_id = -1;
+    int msg_magazyn_id = -1;
+    int msg_kucharz_id = -1;
+    PamiecDzielona *shm = nullptr;
+};
+
+// Pomocnicza funkcja do nadawania wartości startowej jednemu semaforowi
+void ustaw_semafor(int sem_id, int nr_semafora, int wartosc)
+{
+    semun arg;
+    arg.val = wartosc;
+    sprawdz_blad(semctl(sem_id, nr_semafora, SETVAL, arg), "semctl SETVAL");
+}
+
+// Wypełnia tablice cel zgodnie ze specyfikacją:
+// piętra 1 i 2: najpierw 6-os., potem 4-os.; piętro 3: najpierw 2-os., potem 1-os.
+void inicjalizuj_cele(PamiecDzielona *shm)
+{
+    for (int i = 0; i < P1_LICZBA_CEL; i++)
+        shm->cele_p1[i] = {(i < P1_CELE_6OS) ? 6 : 4, 0};
+
+    for (int i = 0; i < P2_LICZBA_CEL; i++)
+        shm->cele_p2[i] = {(i < P2_CELE_6OS) ? 6 : 4, 0};
+
+    for (int i = 0; i < P3_LICZBA_CEL; i++)
+        shm->cele_p3[i] = {(i < P3_CELE_2OS) ? 2 : 1, 0};
+}
+
+int main(int argc, char *argv[])
+{
+    Konfiguracja konf = parsuj_argumenty(argc, argv);
+    PamiecDzielona shm{};
+    inicjalizuj_cele(&shm);
+
+    printf("Arg: days=%d tick=%d max=%d test=%d\n",
+           konf.days, konf.tick, konf.max_inmates, konf.test);
+    printf("Cele P1: %d/%d | P2: %d/%d | P3: %d/%d\n",
+           shm.cele_p1[0].pojemnosc, shm.cele_p1[P1_CELE_6OS].pojemnosc,
+           shm.cele_p2[0].pojemnosc, shm.cele_p2[P2_CELE_6OS].pojemnosc,
+           shm.cele_p3[0].pojemnosc, shm.cele_p3[P3_CELE_2OS].pojemnosc);
+
+    ZasobyIPC ipc;
+    ipc.sem_id = semget(IPC_PRIVATE, 1, IPC_CREAT | 0600);
+    sprawdz_blad(ipc.sem_id, "semget");
+    ustaw_semafor(ipc.sem_id, 0, POJEMNOSC_SALI_WIDZEN);
+    printf("Semafor: %d (domyslne shm_id=%d)\n",
+           semctl(ipc.sem_id, 0, GETVAL), ipc.shm_id);
+    sprawdz_blad(semctl(ipc.sem_id, 0, IPC_RMID), "semctl IPC_RMID");
+
+>>>>>>> edb7782 (dodanie konfiguracji i funkcji parsuj liczbe w dyrektor.c, dodanie biblioteki w common.h)
     return 0;
 }
