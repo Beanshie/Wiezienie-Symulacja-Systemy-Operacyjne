@@ -109,13 +109,6 @@ Konfiguracja parsuj_argumenty(int argc, char *argv[])
     return konf;
 }
 
-<<<<<<< HEAD
-int main(int argc, char *argv[])
-{
-    Konfiguracja konf = parsuj_argumenty(argc, argv);
-    printf("Start: days=%d, tick=%d, max_inmates=%d, test=%d\n",
-           konf.days, konf.tick, konf.max_inmates, konf.test);
-=======
 // Deklaracja senum (na Linuxie nie ma gotowej takiej unii)
 union semun
 {
@@ -178,6 +171,5 @@ int main(int argc, char *argv[])
            semctl(ipc.sem_id, 0, GETVAL), ipc.shm_id);
     sprawdz_blad(semctl(ipc.sem_id, 0, IPC_RMID), "semctl IPC_RMID");
 
->>>>>>> edb7782 (dodanie konfiguracji i funkcji parsuj liczbe w dyrektor.c, dodanie biblioteki w common.h)
     return 0;
 }
