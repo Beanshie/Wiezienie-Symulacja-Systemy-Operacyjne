@@ -150,26 +150,114 @@ void inicjalizuj_cele(PamiecDzielona *shm)
         shm->cele_p3[i] = {(i < P3_CELE_2OS) ? 2 : 1, 0};
 }
 
+// Tworzy i konfiguruje wszystkie zasoby IPC w jądrze
+ZasobyIPC inicjalizuj_ipc()
+{
+    ZasobyIPC ipc;
+    // IPC_CREAT | IPC_EXCL: utwórz nowe zasoby; jeśli stare zostały w jądrze -> błąd EEXIST
+    // 0600: dostęp wyłącznie dla właściciela
+    constexpr int FLAGI = IPC_CREAT | IPC_EXCL | 0600;
+
+    // 1. Pamięć dzielona: utwórz segment i podepnij go do pamięci Dyrektora
+    ipc.shm_id = shmget(generuj_klucz(FTOK_SHM), sizeof(PamiecDzielona), FLAGI);
+    sprawdz_blad(ipc.shm_id, "shmget");
+
+    void *wsk = shmat(ipc.shm_id, nullptr, 0);
+    if (wsk == reinterpret_cast<void *>(-1)) // shmat zwraca (void*)-1 przy błędzie, nie nullptr
+        sprawdz_blad(-1, "shmat");
+    ipc.shm = static_cast<PamiecDzielona *>(wsk);
+
+    // Wyzeruj cały segment (zeruje zajętość cel, flagi, tablicę wiezniowie[])
+    memset(ipc.shm, 0, sizeof(PamiecDzielona));
+    ipc.shm->dzien_symulacji = 1;
+    ipc.shm->dzien_tygodnia = 0; // 0 = Poniedziałek
+    ipc.shm->godzina = 6;        // start w dniu 1 o 06:00 (apel poranny)
+    ipc.shm->minuta = 0;
+    ipc.shm->symulacja_trwa = true;
+    ipc.shm->pid_dyrektor = getpid();
+    ipc.shm->aktywne_procesy = 1; // liczymy samego Dyrektora
+    inicjalizuj_cele(ipc.shm);
+
+    // 2. Tablica 7 semaforów + wartości początkowe
+    ipc.sem_id = semget(generuj_klucz(FTOK_SEM), LICZBA_SEMAFOROW, FLAGI);
+    sprawdz_blad(ipc.sem_id, "semget");
+
+    ustaw_semafor(ipc.sem_id, SEM_SHM, 1);                             // muteks pamięci dzielonej
+    ustaw_semafor(ipc.sem_id, SEM_LOG, 1);                             // muteks pliku raportu
+    ustaw_semafor(ipc.sem_id, SEM_SALA_WIDZEN, POJEMNOSC_SALI_WIDZEN); // 10 miejsc w sali widzeń
+    ustaw_semafor(ipc.sem_id, SEM_TEL_P1, 1);                          // 1 telefon na 1. piętrze
+    ustaw_semafor(ipc.sem_id, SEM_TEL_P2, 1);                          // 1 telefon na 2. piętrze
+    ustaw_semafor(ipc.sem_id, SEM_EWAK_P2, 0);                         // zamknięta bramka ewakuacji 2. piętra
+    ustaw_semafor(ipc.sem_id, SEM_EWAK_P3, 0);                         // zamknięta bramka ewakuacji 3. piętra
+
+    // 3. Trzy kolejki komunikatów
+    ipc.msg_kontrola_id = msgget(generuj_klucz(FTOK_MSG_KONTROLA), FLAGI);
+    sprawdz_blad(ipc.msg_kontrola_id, "msgget kontrola");
+
+    ipc.msg_magazyn_id = msgget(generuj_klucz(FTOK_MSG_MAGAZYN), FLAGI);
+    sprawdz_blad(ipc.msg_magazyn_id, "msgget magazyn");
+
+    ipc.msg_kucharz_id = msgget(generuj_klucz(FTOK_MSG_KUCHARZ), FLAGI);
+    sprawdz_blad(ipc.msg_kucharz_id, "msgget kucharz");
+
+    return ipc;
+}
+
+// Bezpieczne sprzątanie: nie używamy sprawdz_blad (exit), żeby błąd w 1 kroku nie zablokował reszty
+void sprzataj_ipc(ZasobyIPC &ipc)
+{
+    if (ipc.shm != nullptr && ipc.shm != reinterpret_cast<PamiecDzielona *>(-1))
+    {
+        if (shmdt(ipc.shm) == -1)
+            perror("Blad shmdt");
+        ipc.shm = nullptr;
+    }
+    if (ipc.shm_id != -1)
+    {
+        if (shmctl(ipc.shm_id, IPC_RMID, nullptr) == -1)
+            perror("Blad shmctl IPC_RMID");
+        ipc.shm_id = -1;
+    }
+    if (ipc.sem_id != -1)
+    {
+        if (semctl(ipc.sem_id, 0, IPC_RMID) == -1)
+            perror("Blad semctl IPC_RMID");
+        ipc.sem_id = -1;
+    }
+    if (ipc.msg_kontrola_id != -1)
+    {
+        if (msgctl(ipc.msg_kontrola_id, IPC_RMID, nullptr) == -1)
+            perror("Blad msgctl kontrola IPC_RMID");
+        ipc.msg_kontrola_id = -1;
+    }
+    if (ipc.msg_magazyn_id != -1)
+    {
+        if (msgctl(ipc.msg_magazyn_id, IPC_RMID, nullptr) == -1)
+            perror("Blad msgctl magazyn IPC_RMID");
+        ipc.msg_magazyn_id = -1;
+    }
+    if (ipc.msg_kucharz_id != -1)
+    {
+        if (msgctl(ipc.msg_kucharz_id, IPC_RMID, nullptr) == -1)
+            perror("Blad msgctl kucharz IPC_RMID");
+        ipc.msg_kucharz_id = -1;
+    }
+}
+
 int main(int argc, char *argv[])
 {
     Konfiguracja konf = parsuj_argumenty(argc, argv);
-    PamiecDzielona shm{};
-    inicjalizuj_cele(&shm);
+    ZasobyIPC ipc = inicjalizuj_ipc();
 
-    printf("Arg: days=%d tick=%d max=%d test=%d\n",
-           konf.days, konf.tick, konf.max_inmates, konf.test);
-    printf("Cele P1: %d/%d | P2: %d/%d | P3: %d/%d\n",
-           shm.cele_p1[0].pojemnosc, shm.cele_p1[P1_CELE_6OS].pojemnosc,
-           shm.cele_p2[0].pojemnosc, shm.cele_p2[P2_CELE_6OS].pojemnosc,
-           shm.cele_p3[0].pojemnosc, shm.cele_p3[P3_CELE_2OS].pojemnosc);
+    loguj(ipc.sem_id, ipc.shm, "DYREKTOR",
+          "Start IPC (days=%d, tick=%d, max_inmates=%d, test=%d)",
+          konf.days, konf.tick, konf.max_inmates, konf.test);
 
-    ZasobyIPC ipc;
-    ipc.sem_id = semget(IPC_PRIVATE, 1, IPC_CREAT | 0600);
-    sprawdz_blad(ipc.sem_id, "semget");
-    ustaw_semafor(ipc.sem_id, 0, POJEMNOSC_SALI_WIDZEN);
-    printf("Semafor: %d (domyslne shm_id=%d)\n",
-           semctl(ipc.sem_id, 0, GETVAL), ipc.shm_id);
-    sprawdz_blad(semctl(ipc.sem_id, 0, IPC_RMID), "semctl IPC_RMID");
+    printf("IPC utworzone (PID=%d). Sprawdz 'ipcs -a' i nacisnij Enter, aby posprzatac...\n",
+           getpid());
+    getchar();
 
+    loguj(ipc.sem_id, ipc.shm, "DYREKTOR", "Zamykanie i usuwanie zasobow IPC");
+    sprzataj_ipc(ipc);
     return 0;
 }
