@@ -339,6 +339,64 @@ void uruchom_obsluge(ZasobyIPC &ipc)
     ipc.shm->aktywne_procesy += 3;
 }
 
+void odblokuj_semafory(int sem_id)
+{
+    if (sem_id == -1)
+        return;
+
+    int lista[] = {SEM_SALA_WIDZEN, SEM_EWAK_P2, SEM_EWAK_P3};
+    for (int nr : lista)
+    {
+        struct sembuf op;
+        op.sem_num = static_cast<unsigned short>(nr);
+        op.sem_op = MAX_WIEZNIOW;
+        op.sem_flg = 0;
+
+        while (semop(sem_id, &op, 1) == -1)
+        {
+            if (errno == EINTR)
+                continue;
+            if (errno != EIDRM && errno != EINVAL)
+                perror("semop odblokuj");
+            break;
+        }
+    }
+}
+
+void cleanup(ZasobyIPC &ipc)
+{
+    if (ipc.shm != nullptr && ipc.shm != reinterpret_cast<PamiecDzielona *>(-1))
+    {
+        ipc.shm->symulacja_trwa = false;
+        odblokuj_semafory(ipc.sem_id);
+
+        pid_t obsluga[] = {ipc.shm->pid_kontrola, ipc.shm->pid_magazyn, ipc.shm->pid_kucharz};
+        for (pid_t pid : obsluga)
+        {
+            // bez pid > 0: kill(0, ...) lub kill(-1, ...) zabije tez dyrektora / inne procesy
+            if (pid > 0 && kill(pid, SIGTERM) == -1 && errno != ESRCH)
+                perror("kill SIGTERM");
+        }
+    }
+
+    int status = 0;
+    pid_t pid;
+    while (true)
+    {
+        pid = waitpid(-1, &status, 0);
+        if (pid > 0)
+            printf("Zebrano potomka PID=%d\n", pid);
+        else if (pid == -1 && errno == EINTR)
+            continue;
+        else
+            break;
+    }
+    if (pid == -1 && errno != ECHILD)
+        perror("waitpid cleanup");
+
+    sprzataj_ipc(ipc);
+}
+
 int main(int argc, char *argv[])
 {
     Konfiguracja konf = parsuj_argumenty(argc, argv);
@@ -385,7 +443,7 @@ int main(int argc, char *argv[])
     }
 
     loguj(ipc.sem_id, ipc.shm, "DYREKTOR", "Zamykanie i usuwanie zasobow IPC (SIGINT)");
-    zbierz_zombie();
-    sprzataj_ipc(ipc);
+    cleanup(ipc);
+    printf("Po cleanup: shm_id=%d sem_id=%d\n", ipc.shm_id, ipc.sem_id);
     return 0;
 }
