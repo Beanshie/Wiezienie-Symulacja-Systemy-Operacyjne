@@ -279,23 +279,44 @@ void ustaw_handler(int sig, void (*handler)(int), int flagi = 0)
     sprawdz_blad(sigaction(sig, &sa, nullptr), "sigaction");
 }
 
-int main(int argc, char *argv[])
+void rejestruj_sygnaly()
 {
-    Konfiguracja konf = parsuj_argumenty(argc, argv);
-
-    // Rejestracja przed inicjalizuj_ipc(), żeby błąd sigaction nie zostawił zasobów w jądrze
     ustaw_handler(SIGINT, obsluz_sygnal);
+    // SA_NOCLDSTOP: brak SIGCHLD przy zwykłym zatrzymaniu/wznowieniu dziecka (tylko przy zakończeniu)
     ustaw_handler(SIGCHLD, obsluz_sygnal, SA_NOCLDSTOP);
     ustaw_handler(SIGUSR1, obsluz_sygnal);
     ustaw_handler(SIGUSR2, obsluz_sygnal);
     ustaw_handler(SIGRTMIN, obsluz_sygnal);
+}
 
+// Zbiera wszystkie zakończone procesy potomne bez blokowania (ochrona przed zombie)
+void zbierz_zombie()
+{
+    int status = 0;
+    pid_t pid;
+    // Pętla while, nie if — zwykłe sygnały (jak SIGCHLD) nie kolejkują się w jądrze!
+    while ((pid = waitpid(-1, &status, WNOHANG)) > 0)
+    {
+        printf("[SIGCHLD] Zebrano potomka PID=%d\n", pid);
+    }
+    // ECHILD (brak potomków) i EINTR (przerwanie) to normalne stany, nie błąd
+    if (pid == -1 && errno != ECHILD && errno != EINTR)
+        perror("Blad waitpid");
+}
+
+int main(int argc, char *argv[])
+{
+    Konfiguracja konf = parsuj_argumenty(argc, argv);
+    rejestruj_sygnaly();
     ZasobyIPC ipc = inicjalizuj_ipc();
+
     loguj(ipc.sem_id, ipc.shm, "DYREKTOR",
           "Start IPC (days=%d, tick=%d, max_inmates=%d, test=%d)",
           konf.days, konf.tick, konf.max_inmates, konf.test);
 
     printf("Dyrektor PID=%d. Wyslij USR1/USR2/RTMIN lub zakoncz Ctrl+C...\n", getpid());
+
+    // petla testowa
     while (!g_koniec_symulacji)
     {
         if (g_blokada_odwiedzin)
@@ -316,7 +337,7 @@ int main(int argc, char *argv[])
         if (g_dzieci_zakonczone)
         {
             g_dzieci_zakonczone = 0;
-            printf("Flaga: SIGCHLD\n");
+            zbierz_zombie();
         }
 
         if (!g_koniec_symulacji && !g_blokada_odwiedzin && !g_blokada_kantyny &&
@@ -325,6 +346,7 @@ int main(int argc, char *argv[])
     }
 
     loguj(ipc.sem_id, ipc.shm, "DYREKTOR", "Zamykanie i usuwanie zasobow IPC (SIGINT)");
+    zbierz_zombie();
     sprzataj_ipc(ipc);
     return 0;
 }
