@@ -1,6 +1,6 @@
 #include "common.h"
 
-// Domyślne ustawienia symulacji (używane, gdy flaga nie została podana)
+// Domyślne parametry symulacji nadpisywane flagami z argv
 struct Konfiguracja
 {
     int days = 3;
@@ -9,14 +9,14 @@ struct Konfiguracja
     int test = 0; // 0 = tryb normalny, 1..5 = scenariusz testowy
 };
 
-// Bezpieczna konwersja C-stringa z argv na int (wyłapuje śmieci i przepełnienia)
+// Konwertuje tekst z argv na int z kontrolą błędów i zakresu
 int parsuj_liczbe(const char *tekst, const char *nazwa_flagi)
 {
     char *koniec = nullptr;
-    errno = 0;                                 // reset przed strtol, bo sukces nie czyści errno
-    long wartosc = strtol(tekst, &koniec, 10); // podstawa 10 = system dziesiętny
+    errno = 0; // sukces strtol() nie czyści errno
+    long wartosc = strtol(tekst, &koniec, 10);
 
-    // Błąd: poza zakresem long/int, brak cyfr (np. "abc" / "") lub śmieci po liczbie (np. "5a")
+    // przepełnienie, brak cyfr lub śmieci po liczbie (np. "5a")
     if (errno != 0 || koniec == tekst || *koniec != '\0' ||
         wartosc < INT_MIN || wartosc > INT_MAX)
     {
@@ -26,12 +26,11 @@ int parsuj_liczbe(const char *tekst, const char *nazwa_flagi)
     return static_cast<int>(wartosc);
 }
 
-// Wczytuje i waliduje argumenty linii poleceń
+// Wczytuje i waliduje flagi uruchomienia (--days, --tick, --max-inmates, --test)
 Konfiguracja parsuj_argumenty(int argc, char *argv[])
 {
     Konfiguracja konf;
 
-    // Start od i = 1, bo argv[0] to nazwa samego programu
     for (int i = 1; i < argc; i++)
     {
         if (strcmp(argv[i], "--days") == 0)
@@ -47,7 +46,7 @@ Konfiguracja parsuj_argumenty(int argc, char *argv[])
                 fprintf(stderr, "Blad: --days musi byc >= 1\n");
                 exit(EXIT_FAILURE);
             }
-            i++; // pomijamy wczytaną wartość w kolejnym obrocie pętli
+            i++;
         }
         else if (strcmp(argv[i], "--tick") == 0)
         {
@@ -86,7 +85,7 @@ Konfiguracja parsuj_argumenty(int argc, char *argv[])
                 fprintf(stderr, "Blad: brak wartosci po fladze --test\n");
                 exit(EXIT_FAILURE);
             }
-            if (konf.test != 0) // blokada podania np. --test 1 --test 2 naraz
+            if (konf.test != 0) // tylko jedna flaga --test naraz
             {
                 fprintf(stderr, "Blad: mozna podac tylko jeden parametr --test\n");
                 exit(EXIT_FAILURE);
@@ -109,7 +108,7 @@ Konfiguracja parsuj_argumenty(int argc, char *argv[])
     return konf;
 }
 
-// Deklaracja senum (na Linuxie nie ma gotowej takiej unii)
+// Unia wymagana przez semctl() przy SETVAL (brak gotowej definicji na Linuksie)
 union semun
 {
     int val;
@@ -117,7 +116,7 @@ union semun
     unsigned short *array;
 };
 
-// Paczka identyfikatorów IPC; domyślnie -1 oznacza „jeszcze nie utworzono”
+// Identyfikatory zasobów IPC; -1 i nullptr oznaczają zasób nieutworzony lub już usunięty
 struct ZasobyIPC
 {
     int shm_id = -1;
@@ -128,7 +127,7 @@ struct ZasobyIPC
     PamiecDzielona *shm = nullptr;
 };
 
-// Pomocnicza funkcja do nadawania wartości startowej jednemu semaforowi
+// Nadaje wartość początkową wskazanemu semaforowi
 void ustaw_semafor(int sem_id, int nr_semafora, int wartosc)
 {
     semun arg;
@@ -136,8 +135,7 @@ void ustaw_semafor(int sem_id, int nr_semafora, int wartosc)
     sprawdz_blad(semctl(sem_id, nr_semafora, SETVAL, arg), "semctl SETVAL");
 }
 
-// Wypełnia tablice cel zgodnie ze specyfikacją:
-// piętra 1 i 2: najpierw 6-os., potem 4-os.; piętro 3: najpierw 2-os., potem 1-os.
+// Wypełnia tablice cel na piętrach 1-3 zgodnie ze specyfikacją (pojemność i zerowa zajętość)
 void inicjalizuj_cele(PamiecDzielona *shm)
 {
     for (int i = 0; i < P1_LICZBA_CEL; i++)
@@ -150,47 +148,45 @@ void inicjalizuj_cele(PamiecDzielona *shm)
         shm->cele_p3[i] = {(i < P3_CELE_2OS) ? 2 : 1, 0};
 }
 
-// Tworzy i konfiguruje wszystkie zasoby IPC w jądrze
+// Tworzy pamięć dzieloną, tablicę semaforów i 3 kolejki komunikatów z prawami 0600
 ZasobyIPC inicjalizuj_ipc()
 {
     ZasobyIPC ipc;
-    // IPC_CREAT | IPC_EXCL: utwórz nowe zasoby; jeśli stare zostały w jądrze -> błąd EEXIST
-    // 0600: dostęp wyłącznie dla właściciela
+    // IPC_EXCL wymusza błąd EEXIST, jeśli w jądrze zostały stare zasoby
     constexpr int FLAGI = IPC_CREAT | IPC_EXCL | 0600;
 
-    // 1. Pamięć dzielona: utwórz segment i podepnij go do pamięci Dyrektora
+    // 1. Pamięć dzielona
     ipc.shm_id = shmget(generuj_klucz(FTOK_SHM), sizeof(PamiecDzielona), FLAGI);
     sprawdz_blad(ipc.shm_id, "shmget");
 
     void *wsk = shmat(ipc.shm_id, nullptr, 0);
-    if (wsk == reinterpret_cast<void *>(-1)) // shmat zwraca (void*)-1 przy błędzie, nie nullptr
+    if (wsk == reinterpret_cast<void *>(-1)) // shmat() zwraca (void*)-1 przy błędzie, nie nullptr
         sprawdz_blad(-1, "shmat");
     ipc.shm = static_cast<PamiecDzielona *>(wsk);
 
-    // Wyzeruj cały segment (zeruje zajętość cel, flagi, tablicę wiezniowie[])
     memset(ipc.shm, 0, sizeof(PamiecDzielona));
     ipc.shm->dzien_symulacji = 1;
-    ipc.shm->dzien_tygodnia = 0; // 0 = Poniedziałek
-    ipc.shm->godzina = 6;        // start w dniu 1 o 06:00 (apel poranny)
+    ipc.shm->dzien_tygodnia = 0; // 0 = poniedziałek
+    ipc.shm->godzina = 6;
     ipc.shm->minuta = 0;
     ipc.shm->symulacja_trwa = true;
     ipc.shm->pid_dyrektor = getpid();
-    ipc.shm->aktywne_procesy = 1; // liczymy samego Dyrektora
+    ipc.shm->aktywne_procesy = 1; // łącznie z Dyrektorem
     inicjalizuj_cele(ipc.shm);
 
-    // 2. Tablica 7 semaforów + wartości początkowe
+    // 2. Semafory
     ipc.sem_id = semget(generuj_klucz(FTOK_SEM), LICZBA_SEMAFOROW, FLAGI);
     sprawdz_blad(ipc.sem_id, "semget");
 
-    ustaw_semafor(ipc.sem_id, SEM_SHM, 1);                             // muteks pamięci dzielonej
+    ustaw_semafor(ipc.sem_id, SEM_SHM, 1);                             // muteks SHM
     ustaw_semafor(ipc.sem_id, SEM_LOG, 1);                             // muteks pliku raportu
-    ustaw_semafor(ipc.sem_id, SEM_SALA_WIDZEN, POJEMNOSC_SALI_WIDZEN); // 10 miejsc w sali widzeń
-    ustaw_semafor(ipc.sem_id, SEM_TEL_P1, 1);                          // 1 telefon na 1. piętrze
-    ustaw_semafor(ipc.sem_id, SEM_TEL_P2, 1);                          // 1 telefon na 2. piętrze
-    ustaw_semafor(ipc.sem_id, SEM_EWAK_P2, 0);                         // zamknięta bramka ewakuacji 2. piętra
-    ustaw_semafor(ipc.sem_id, SEM_EWAK_P3, 0);                         // zamknięta bramka ewakuacji 3. piętra
+    ustaw_semafor(ipc.sem_id, SEM_SALA_WIDZEN, POJEMNOSC_SALI_WIDZEN); // limit sali widzeń
+    ustaw_semafor(ipc.sem_id, SEM_TEL_P1, 1);                          // telefon piętra 1
+    ustaw_semafor(ipc.sem_id, SEM_TEL_P2, 1);                          // telefon piętra 2
+    ustaw_semafor(ipc.sem_id, SEM_EWAK_P2, 0);                         // bramka ewakuacji P2
+    ustaw_semafor(ipc.sem_id, SEM_EWAK_P3, 0);                         // bramka ewakuacji P3
 
-    // 3. Trzy kolejki komunikatów
+    // 3. Kolejki komunikatów
     ipc.msg_kontrola_id = msgget(generuj_klucz(FTOK_MSG_KONTROLA), FLAGI);
     sprawdz_blad(ipc.msg_kontrola_id, "msgget kontrola");
 
@@ -203,7 +199,7 @@ ZasobyIPC inicjalizuj_ipc()
     return ipc;
 }
 
-// Bezpieczne sprzątanie: nie używamy sprawdz_blad (exit), żeby błąd w 1 kroku nie zablokował reszty
+// Odpina pamięć i usuwa zasoby IPC; używa perror() zamiast exit(), żeby błąd nie przerwał czyszczenia reszty
 void sprzataj_ipc(ZasobyIPC &ipc)
 {
     if (ipc.shm != nullptr && ipc.shm != reinterpret_cast<PamiecDzielona *>(-1))
@@ -244,16 +240,14 @@ void sprzataj_ipc(ZasobyIPC &ipc)
     }
 }
 
-// Flagi ustawiane wyłącznie w handlerze:
-// volatile - kompilator nie może cachować wartości w rejestrze CPU (zawsze czyta z RAMu)
-// sig_atomic_t - odczyt/zapis typu jest niepodzielny względem przerwania sygnałem
+// Flagi ustawiane w handlerze sygnałów (volatile blokuje cachowanie, sig_atomic_t zapewnia atomowy dostęp)
 volatile sig_atomic_t g_koniec_symulacji = 0;  // SIGINT
 volatile sig_atomic_t g_dzieci_zakonczone = 0; // SIGCHLD
 volatile sig_atomic_t g_blokada_odwiedzin = 0; // SIGUSR1
 volatile sig_atomic_t g_blokada_kantyny = 0;   // SIGUSR2
 volatile sig_atomic_t g_ewakuacja = 0;         // SIGRTMIN
 
-// Handler musi być async-signal-safe
+// Handler sygnałów POSIX; musi być async-signal-safe, więc ustawia wyłącznie flagi
 void obsluz_sygnal(int sig)
 {
     if (sig == SIGINT)
@@ -264,46 +258,47 @@ void obsluz_sygnal(int sig)
         g_blokada_odwiedzin = 1;
     else if (sig == SIGUSR2)
         g_blokada_kantyny = 1;
-    else if (sig == SIGRTMIN) // if zamiast switch — na Linuksie SIGRTMIN nie jest stałą czasu kompilacji
+    else if (sig == SIGRTMIN) // if zamiast switch, bo SIGRTMIN nie jest stałą czasu kompilacji
         g_ewakuacja = 1;
 }
 
-// Rejestruje jeden sygnał przez sigaction() (bezpieczniejsze i przenośniejsze niż signal())
+// Rejestruje obsługę jednego sygnału przez sigaction()
 void ustaw_handler(int sig, void (*handler)(int), int flagi = 0)
 {
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = handler;
-    sigemptyset(&sa.sa_mask); // brak dodatkowych sygnałów blokowanych w trakcie handlera
-    sa.sa_flags = flagi;      // BEZ SA_RESTART -> semop()/msgrcv() przerwą sen z EINTR
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = flagi; // bez SA_RESTART, aby semop()/msgrcv() przerywały się z EINTR
     sprawdz_blad(sigaction(sig, &sa, nullptr), "sigaction");
 }
 
+// Podpina handlery dla sygnałów sterujących oraz SIGINT i SIGCHLD
 void rejestruj_sygnaly()
 {
     ustaw_handler(SIGINT, obsluz_sygnal);
-    // SA_NOCLDSTOP: brak SIGCHLD przy zwykłym zatrzymaniu/wznowieniu dziecka (tylko przy zakończeniu)
-    ustaw_handler(SIGCHLD, obsluz_sygnal, SA_NOCLDSTOP);
+    ustaw_handler(SIGCHLD, obsluz_sygnal, SA_NOCLDSTOP); // ignoruje zatrzymanie/wznowienie dziecka
     ustaw_handler(SIGUSR1, obsluz_sygnal);
     ustaw_handler(SIGUSR2, obsluz_sygnal);
     ustaw_handler(SIGRTMIN, obsluz_sygnal);
 }
 
-// Zbiera wszystkie zakończone procesy potomne bez blokowania
+// Usuwa zakończone procesy potomne bez blokowania (ochrona przed zombie)
 void zbierz_zombie()
 {
     int status = 0;
     pid_t pid;
-    // Pętla while — zwykłe sygnały (jak SIGCHLD) nie kolejkują się w jądrze!
+    // pętla while, bo SIGCHLD nie kolejkuje się w jądrze
     while ((pid = waitpid(-1, &status, WNOHANG)) > 0)
     {
         printf("[SIGCHLD] Zebrano potomka PID=%d\n", pid);
     }
-    // ECHILD (brak potomków) i EINTR (przerwanie) to normalne stany, nie błąd
+    // ECHILD (brak dzieci) i EINTR są tu normalne
     if (pid == -1 && errno != ECHILD && errno != EINTR)
         perror("Blad waitpid");
 }
 
+// Tworzy proces potomny (fork + execl); potomek ignoruje SIGINT
 pid_t uruchom_proces(const char *sciezka, const char *nazwa)
 {
     pid_t pid = fork();
@@ -311,7 +306,7 @@ pid_t uruchom_proces(const char *sciezka, const char *nazwa)
 
     if (pid == 0)
     {
-        // SIG_IGN dla SIGINT przetrwa exec(), Ctrl+C obsluzy tylko dyrektor
+        // SIG_IGN przetrwa exec(), własny handler zostałby zresetowany
         struct sigaction sa;
         memset(&sa, 0, sizeof(sa));
         sa.sa_handler = SIG_IGN;
@@ -323,7 +318,7 @@ pid_t uruchom_proces(const char *sciezka, const char *nazwa)
         }
 
         execl(sciezka, nazwa, static_cast<char *>(nullptr));
-        // tutaj dojdzie tylko przy bledzie exec
+        // _exit() zamiast exit(), żeby nie opróżnić drugi raz buforów stdio rodzica
         perror("execl");
         _exit(EXIT_FAILURE);
     }
@@ -331,6 +326,7 @@ pid_t uruchom_proces(const char *sciezka, const char *nazwa)
     return pid;
 }
 
+// Uruchamia stałe procesy obsługi i zapisuje ich PID-y w pamięci dzielonej
 void uruchom_obsluge(ZasobyIPC &ipc)
 {
     ipc.shm->pid_kontrola = uruchom_proces("./bin/kontrola", "kontrola");
@@ -339,6 +335,7 @@ void uruchom_obsluge(ZasobyIPC &ipc)
     ipc.shm->aktywne_procesy += 3;
 }
 
+// Podbija semafory blokujące, żeby uśpione procesy mogły wybudzić się przy zamykaniu
 void odblokuj_semafory(int sem_id)
 {
     if (sem_id == -1)
@@ -356,24 +353,26 @@ void odblokuj_semafory(int sem_id)
         {
             if (errno == EINTR)
                 continue;
-            if (errno != EIDRM && errno != EINVAL)
+            if (errno != EIDRM && errno != EINVAL) // zignoruj, jeśli semafor już usunięto
                 perror("semop odblokuj");
             break;
         }
     }
 }
 
+// Zamyka symulację w bezpiecznej kolejności: flaga końca, wybudzenie, SIGTERM, waitpid, usunięcie IPC
 void cleanup(ZasobyIPC &ipc)
 {
     if (ipc.shm != nullptr && ipc.shm != reinterpret_cast<PamiecDzielona *>(-1))
     {
+        // celowo bez SEM_SHM, żeby nie zawisnąć przy awaryjnym zamykaniu
         ipc.shm->symulacja_trwa = false;
         odblokuj_semafory(ipc.sem_id);
 
         pid_t obsluga[] = {ipc.shm->pid_kontrola, ipc.shm->pid_magazyn, ipc.shm->pid_kucharz};
         for (pid_t pid : obsluga)
         {
-            // bez pid > 0: kill(0, ...) lub kill(-1, ...) zabije tez dyrektora / inne procesy
+            // bez pid > 0: kill(0, ...) lub kill(-1, ...) trafiłby też w inne procesy
             if (pid > 0 && kill(pid, SIGTERM) == -1 && errno != ESRCH)
                 perror("kill SIGTERM");
         }
@@ -381,6 +380,7 @@ void cleanup(ZasobyIPC &ipc)
 
     int status = 0;
     pid_t pid;
+    // blokujące zebranie wszystkich pozostałych dzieci przed usunięciem IPC
     while (true)
     {
         pid = waitpid(-1, &status, 0);
@@ -397,6 +397,7 @@ void cleanup(ZasobyIPC &ipc)
     sprzataj_ipc(ipc);
 }
 
+// Punkt wejścia Dyrektora (obecnie z tymczasową pętlą testową sygnałów)
 int main(int argc, char *argv[])
 {
     Konfiguracja konf = parsuj_argumenty(argc, argv);
@@ -413,7 +414,6 @@ int main(int argc, char *argv[])
            getpid(), ipc.shm->pid_kontrola, ipc.shm->pid_magazyn,
            ipc.shm->pid_kucharz, ipc.shm->aktywne_procesy);
 
-    // petla testowa
     while (!g_koniec_symulacji)
     {
         if (g_blokada_odwiedzin)
