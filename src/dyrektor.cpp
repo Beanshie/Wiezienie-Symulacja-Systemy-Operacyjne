@@ -275,7 +275,7 @@ void ustaw_handler(int sig, void (*handler)(int), int flagi = 0)
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = handler;
     sigemptyset(&sa.sa_mask); // brak dodatkowych sygnałów blokowanych w trakcie handlera
-    sa.sa_flags = flagi;      // celowo BEZ SA_RESTART -> semop()/msgrcv() przerwą sen z EINTR
+    sa.sa_flags = flagi;      // BEZ SA_RESTART -> semop()/msgrcv() przerwą sen z EINTR
     sprawdz_blad(sigaction(sig, &sa, nullptr), "sigaction");
 }
 
@@ -289,12 +289,12 @@ void rejestruj_sygnaly()
     ustaw_handler(SIGRTMIN, obsluz_sygnal);
 }
 
-// Zbiera wszystkie zakończone procesy potomne bez blokowania (ochrona przed zombie)
+// Zbiera wszystkie zakończone procesy potomne bez blokowania
 void zbierz_zombie()
 {
     int status = 0;
     pid_t pid;
-    // Pętla while, nie if — zwykłe sygnały (jak SIGCHLD) nie kolejkują się w jądrze!
+    // Pętla while — zwykłe sygnały (jak SIGCHLD) nie kolejkują się w jądrze!
     while ((pid = waitpid(-1, &status, WNOHANG)) > 0)
     {
         printf("[SIGCHLD] Zebrano potomka PID=%d\n", pid);
@@ -302,6 +302,41 @@ void zbierz_zombie()
     // ECHILD (brak potomków) i EINTR (przerwanie) to normalne stany, nie błąd
     if (pid == -1 && errno != ECHILD && errno != EINTR)
         perror("Blad waitpid");
+}
+
+pid_t uruchom_proces(const char *sciezka, const char *nazwa)
+{
+    pid_t pid = fork();
+    sprawdz_blad(pid, "fork");
+
+    if (pid == 0)
+    {
+        // SIG_IGN dla SIGINT przetrwa exec(), Ctrl+C obsluzy tylko dyrektor
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = SIG_IGN;
+        sigemptyset(&sa.sa_mask);
+        if (sigaction(SIGINT, &sa, nullptr) == -1)
+        {
+            perror("sigaction dziecko");
+            _exit(EXIT_FAILURE);
+        }
+
+        execl(sciezka, nazwa, static_cast<char *>(nullptr));
+        // tutaj dojdzie tylko przy bledzie exec
+        perror("execl");
+        _exit(EXIT_FAILURE);
+    }
+
+    return pid;
+}
+
+void uruchom_obsluge(ZasobyIPC &ipc)
+{
+    ipc.shm->pid_kontrola = uruchom_proces("./bin/kontrola", "kontrola");
+    ipc.shm->pid_magazyn = uruchom_proces("./bin/magazyn", "magazyn");
+    ipc.shm->pid_kucharz = uruchom_proces("./bin/kucharz", "kucharz");
+    ipc.shm->aktywne_procesy += 3;
 }
 
 int main(int argc, char *argv[])
@@ -314,7 +349,11 @@ int main(int argc, char *argv[])
           "Start IPC (days=%d, tick=%d, max_inmates=%d, test=%d)",
           konf.days, konf.tick, konf.max_inmates, konf.test);
 
-    printf("Dyrektor PID=%d. Wyslij USR1/USR2/RTMIN lub zakoncz Ctrl+C...\n", getpid());
+    uruchom_obsluge(ipc);
+
+    printf("Dyrektor PID=%d | kontrola=%d magazyn=%d kucharz=%d | aktywne=%d\n",
+           getpid(), ipc.shm->pid_kontrola, ipc.shm->pid_magazyn,
+           ipc.shm->pid_kucharz, ipc.shm->aktywne_procesy);
 
     // petla testowa
     while (!g_koniec_symulacji)
