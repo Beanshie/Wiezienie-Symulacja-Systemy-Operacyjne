@@ -244,20 +244,87 @@ void sprzataj_ipc(ZasobyIPC &ipc)
     }
 }
 
+// Flagi ustawiane wyłącznie w handlerze:
+// volatile - kompilator nie może cachować wartości w rejestrze CPU (zawsze czyta z RAMu)
+// sig_atomic_t - odczyt/zapis typu jest niepodzielny względem przerwania sygnałem
+volatile sig_atomic_t g_koniec_symulacji = 0;  // SIGINT
+volatile sig_atomic_t g_dzieci_zakonczone = 0; // SIGCHLD
+volatile sig_atomic_t g_blokada_odwiedzin = 0; // SIGUSR1
+volatile sig_atomic_t g_blokada_kantyny = 0;   // SIGUSR2
+volatile sig_atomic_t g_ewakuacja = 0;         // SIGRTMIN
+
+// Handler musi być async-signal-safe
+void obsluz_sygnal(int sig)
+{
+    if (sig == SIGINT)
+        g_koniec_symulacji = 1;
+    else if (sig == SIGCHLD)
+        g_dzieci_zakonczone = 1;
+    else if (sig == SIGUSR1)
+        g_blokada_odwiedzin = 1;
+    else if (sig == SIGUSR2)
+        g_blokada_kantyny = 1;
+    else if (sig == SIGRTMIN) // if zamiast switch — na Linuksie SIGRTMIN nie jest stałą czasu kompilacji
+        g_ewakuacja = 1;
+}
+
+// Rejestruje jeden sygnał przez sigaction() (bezpieczniejsze i przenośniejsze niż signal())
+void ustaw_handler(int sig, void (*handler)(int), int flagi = 0)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = handler;
+    sigemptyset(&sa.sa_mask); // brak dodatkowych sygnałów blokowanych w trakcie handlera
+    sa.sa_flags = flagi;      // celowo BEZ SA_RESTART -> semop()/msgrcv() przerwą sen z EINTR
+    sprawdz_blad(sigaction(sig, &sa, nullptr), "sigaction");
+}
+
 int main(int argc, char *argv[])
 {
     Konfiguracja konf = parsuj_argumenty(argc, argv);
-    ZasobyIPC ipc = inicjalizuj_ipc();
 
+    // Rejestracja przed inicjalizuj_ipc(), żeby błąd sigaction nie zostawił zasobów w jądrze
+    ustaw_handler(SIGINT, obsluz_sygnal);
+    ustaw_handler(SIGCHLD, obsluz_sygnal, SA_NOCLDSTOP);
+    ustaw_handler(SIGUSR1, obsluz_sygnal);
+    ustaw_handler(SIGUSR2, obsluz_sygnal);
+    ustaw_handler(SIGRTMIN, obsluz_sygnal);
+
+    ZasobyIPC ipc = inicjalizuj_ipc();
     loguj(ipc.sem_id, ipc.shm, "DYREKTOR",
           "Start IPC (days=%d, tick=%d, max_inmates=%d, test=%d)",
           konf.days, konf.tick, konf.max_inmates, konf.test);
 
-    printf("IPC utworzone (PID=%d). Sprawdz 'ipcs -a' i nacisnij Enter, aby posprzatac...\n",
-           getpid());
-    getchar();
+    printf("Dyrektor PID=%d. Wyslij USR1/USR2/RTMIN lub zakoncz Ctrl+C...\n", getpid());
+    while (!g_koniec_symulacji)
+    {
+        if (g_blokada_odwiedzin)
+        {
+            g_blokada_odwiedzin = 0;
+            printf("Flaga: SIGUSR1\n");
+        }
+        if (g_blokada_kantyny)
+        {
+            g_blokada_kantyny = 0;
+            printf("Flaga: SIGUSR2\n");
+        }
+        if (g_ewakuacja)
+        {
+            g_ewakuacja = 0;
+            printf("Flaga: SIGRTMIN\n");
+        }
+        if (g_dzieci_zakonczone)
+        {
+            g_dzieci_zakonczone = 0;
+            printf("Flaga: SIGCHLD\n");
+        }
 
-    loguj(ipc.sem_id, ipc.shm, "DYREKTOR", "Zamykanie i usuwanie zasobow IPC");
+        if (!g_koniec_symulacji && !g_blokada_odwiedzin && !g_blokada_kantyny &&
+            !g_ewakuacja && !g_dzieci_zakonczone)
+            pause();
+    }
+
+    loguj(ipc.sem_id, ipc.shm, "DYREKTOR", "Zamykanie i usuwanie zasobow IPC (SIGINT)");
     sprzataj_ipc(ipc);
     return 0;
 }
