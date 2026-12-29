@@ -78,6 +78,141 @@ ZasobyKontrola podlacz_ipc()
     return ipc;
 }
 
+// Migawka stanu czasu, blokady i szukanego wieznia odczytana pod SEM_SHM
+struct StanKontroli
+{
+    int dzien_tyg = 0;
+    int godzina = 0;
+    bool blokada_odwiedzin = false;
+    bool znaleziony = false;
+    int pietro = 0;
+    bool w_izolatce = false;
+};
+
+// Wysyla komunikat nieblokujaco (IPC_NOWAIT chroni przed zawieszeniem przy zniknieciu odbiorcy)
+void wyslij_komunikat(int msg_id, const Komunikat &msg, const char *etykieta)
+{
+    while (msgsnd(msg_id, &msg, ROZMIAR_KOMUNIKATU, IPC_NOWAIT) == -1)
+    {
+        if (errno == EINTR)
+            continue;
+        if (errno != EIDRM && errno != EINVAL)
+            perror(etykieta);
+        break;
+    }
+}
+
+// Sprawdza prefix bez rozrozniania wielkosci liter ASCII (unsigned char unika UB)
+bool pasuje_fraza_ci(const char *tekst, const char *fraza)
+{
+    for (size_t i = 0; fraza[i] != '\0'; i++)
+    {
+        if (tekst[i] == '\0')
+            return false;
+        unsigned char a = static_cast<unsigned char>(tekst[i]);
+        unsigned char b = static_cast<unsigned char>(fraza[i]);
+        if (a >= 'A' && a <= 'Z')
+            a += 32;
+        if (b >= 'A' && b <= 'Z')
+            b += 32;
+        if (a != b)
+            return false;
+    }
+    return true;
+}
+
+// Zbiera znalezione niebezpieczne przedmioty po przecinku i zwraca ich liczbe
+int wykryj_niebezpieczne(const char *tekst, char *wynik, size_t rozmiar)
+{
+    static const char *PRZEDMIOTY[] = {
+        "noz", "bron", "pistolet", "ostrz", "narkotyk",
+        "alkohol", "telefon", "brzeszczot", "mlotek", "szklo"};
+    wynik[0] = '\0';
+    int liczba = 0;
+
+    for (const char *fraza : PRZEDMIOTY)
+    {
+        bool trafienie = false;
+        for (const char *p = tekst; *p != '\0'; p++)
+            if (pasuje_fraza_ci(p, fraza))
+            {
+                trafienie = true;
+                break;
+            }
+        if (!trafienie)
+            continue;
+
+        size_t zajete = strlen(wynik);
+        // 3 bajty rezerwy na separator ", " i '\0'
+        if (zajete == 0)
+            snprintf(wynik, rozmiar, "%s", fraza);
+        else if (zajete + 3 < rozmiar)
+            snprintf(wynik + zajete, rozmiar - zajete, ", %.*s",
+                     static_cast<int>(rozmiar - zajete - 3), fraza);
+        liczba++;
+    }
+    return liczba;
+}
+
+// Kopiuje tresc listu i maskuje zakazane frazy znakami '*' (zwraca liczbe zmian)
+int ocenzuruj_tresc(const char *we, char *wy, size_t rozmiar)
+{
+    static const char *ZAKAZANE[] = {
+        "ucieczk", "przemyt", "lapowk", "gryps", "kontraband", "bron", "noz"};
+    snprintf(wy, rozmiar, "%s", we);
+    int liczba = 0;
+
+    for (const char *fraza : ZAKAZANE)
+    {
+        size_t dl = strlen(fraza);
+        for (char *p = wy; *p != '\0'; p++)
+        {
+            if (pasuje_fraza_ci(p, fraza))
+            {
+                memset(p, '*', dl);
+                liczba++;
+                p += dl - 1;
+            }
+        }
+    }
+    return liczba;
+}
+
+// Zwraca true w dni widzen (Wt, Czw, Sob, Nd) w godzinach 14:00-16:59
+bool czy_pora_widzen(int dzien_tyg, int godzina)
+{
+    bool dzien_ok = (dzien_tyg == 1 || dzien_tyg == 3 || dzien_tyg == 5 || dzien_tyg == 6);
+    return dzien_ok && godzina >= 14 && godzina < 17;
+}
+
+// Pobiera migawke SHM pod SEM_SHM; zwraca false, gdy SIGTERM przerwie oczekiwanie
+bool pobierz_stan_wieznia(const ZasobyKontrola &ipc, pid_t pid_wieznia, StanKontroli &stan)
+{
+    stan = StanKontroli{};
+    while (!semafor_op(ipc.sem_id, SEM_SHM, -1))
+        if (g_koniec)
+            return false;
+
+    stan.dzien_tyg = ipc.shm->dzien_tygodnia;
+    stan.godzina = ipc.shm->godzina;
+    stan.blokada_odwiedzin = ipc.shm->blokada_odwiedzin;
+    for (int i = 0; pid_wieznia > 0 && i < MAX_WIEZNIOW; i++)
+    {
+        if (ipc.shm->wiezniowie[i].aktywny && ipc.shm->wiezniowie[i].pid == pid_wieznia)
+        {
+            stan.znaleziony = true;
+            stan.pietro = ipc.shm->wiezniowie[i].pietro;
+            stan.w_izolatce = ipc.shm->wiezniowie[i].w_izolatce;
+            break;
+        }
+    }
+    // Muteks zwalniamy przed ewentualnym loguj(), zeby nie trzymac dwoch semaforow naraz
+    while (!semafor_op(ipc.sem_id, SEM_SHM, 1))
+    {
+    }
+    return true;
+}
+
 // Tymczasowy punkt wejscia procesu kontroli do weryfikacji podpiecia IPC
 int main()
 {
