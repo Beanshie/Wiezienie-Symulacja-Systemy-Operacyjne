@@ -168,6 +168,30 @@ enum AkcjaMagazyn
     MAGAZYN_ODP_BRAK = 9       // brak miejsca, depozytu lub wpisu w SHM
 };
 
+// Typy komunikatow (mtype) dla kolejki Kontroli bezpieczenstwa
+enum TypMsgKontrola : long
+{
+    MTYPE_KONTROLA_STER = 1,     // od Dyrektora (wyzszy priorytet)
+    MTYPE_KONTROLA_PROSBA = 2,   // zgloszenia od wiezniow i gosci
+    MTYPE_KONTROLA_ODP_BASE = 10 // odpowiedz: MTYPE_KONTROLA_ODP_BASE + pid
+};
+
+// Kody zdarzen (typ_zdarzenia) w kolejce Kontroli
+enum AkcjaKontrola
+{
+    KONTROLA_ZAMKNIJ = 1,
+    KONTROLA_WIEZIEN = 2,     // opis = wnoszone rzeczy wieznia
+    KONTROLA_GOSC_WIZYTA = 3, // cel_id = PID wieznia, opis = rzeczy goscia
+    KONTROLA_PACZKA = 4,      // cel_id = PID wieznia, opis = zawartosc
+    KONTROLA_LIST_PRZYCH = 5, // cel_id = PID wieznia, opis = tresc listu
+    KONTROLA_LIST_WYCH = 6,   // nadawca_pid = PID wieznia, opis = tresc listu
+    KONTROLA_ODP_OK = 7,
+    KONTROLA_ODP_KONFISKATA = 8,
+    KONTROLA_ODP_OCENZUROWANO = 9,
+    KONTROLA_ODP_BLOKADA = 10, // globalna blokada odwiedzin (SIGUSR1)
+    KONTROLA_ODP_ODRZUT = 11   // poza godz., przemyt, zle pietro lub brak wieznia
+};
+
 // Deklaracje wspólnych funkcji z src/common.cpp
 void sprawdz_blad(int wynik, const char *komunikat);
 bool semafor_op(int sem_id, int nr_semafora, short operacja);
