@@ -269,13 +269,57 @@ void obsluz_zakupy(const ZasobyMagazyn &ipc, bool blokada_lokalna, const Komunik
     wyslij_odpowiedz(ipc.msg_magazyn_id, odp);
 }
 
+// Glowna petla Magazynu: obsluga SIGUSR2 oraz blokujacy odbior zgloszen z kolejki IPC
 int main()
 {
     rejestruj_sygnaly();
     ZasobyMagazyn ipc = podlacz_ipc();
+    static Depozyt depozyty[MAX_WIEZNIOW]; // w BSS zamiast na stosie (~60 KB)
+    bool blokada_kantyny = false;
+
     loguj(ipc.sem_id, ipc.shm, "MAGAZYN", "Start procesu magazynu");
+
     while (!g_koniec)
-        pause();
+    {
+        if (g_blokada_kantyny)
+        {
+            g_blokada_kantyny = 0;
+            if (!blokada_kantyny)
+            {
+                blokada_kantyny = true;
+                loguj(ipc.sem_id, ipc.shm, "MAGAZYN", "SIGUSR2: zablokowano zakupy w kantynie");
+            }
+        }
+
+        Komunikat msg;
+        memset(&msg, 0, sizeof(msg));
+        // Ujemny msgtyp daje priorytet sterowaniu (1) nad zgloszeniami (2)
+        if (msgrcv(ipc.msg_magazyn_id, &msg, ROZMIAR_KOMUNIKATU, -MTYPE_MAGAZYN_PROSBA, 0) == -1)
+        {
+            if (errno == EINTR)
+                continue;
+            if (errno == EIDRM || errno == EINVAL)
+                break;
+            perror("msgrcv magazyn");
+            break;
+        }
+        msg.opis[sizeof(msg.opis) - 1] = '\0';
+
+        if (msg.mtype == MTYPE_MAGAZYN_STER && msg.typ_zdarzenia == MAGAZYN_ZAMKNIJ)
+            break;
+        if (msg.mtype != MTYPE_MAGAZYN_PROSBA)
+            continue;
+
+        if (msg.typ_zdarzenia == MAGAZYN_DEPOZYT)
+            obsluz_depozyt(ipc, depozyty, msg);
+        else if (msg.typ_zdarzenia == MAGAZYN_KONFISKATA)
+            obsluz_konfiskate(ipc, depozyty, msg);
+        else if (msg.typ_zdarzenia == MAGAZYN_ZAKUPY)
+            obsluz_zakupy(ipc, blokada_kantyny, msg);
+        else if (msg.typ_zdarzenia == MAGAZYN_ZWROT)
+            obsluz_zwrot(ipc, depozyty, msg);
+    }
+
     loguj(ipc.sem_id, ipc.shm, "MAGAZYN", "Koniec pracy magazynu");
     odlacz_ipc(ipc);
     return 0;

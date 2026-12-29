@@ -383,6 +383,28 @@ void wyslij_do_kucharza(int msg_kucharz_id, int akcja, int nr_posilku = 0)
     }
 }
 
+// Wysyla komunikat sterujacy do kolejki Magazynu bez blokowania Dyrektora
+void wyslij_do_magazynu(int msg_magazyn_id, int akcja)
+{
+    if (msg_magazyn_id == -1)
+        return;
+
+    Komunikat msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.mtype = MTYPE_MAGAZYN_STER;
+    msg.nadawca_pid = getpid();
+    msg.typ_zdarzenia = akcja;
+
+    while (msgsnd(msg_magazyn_id, &msg, ROZMIAR_KOMUNIKATU, IPC_NOWAIT) == -1)
+    {
+        if (errno == EINTR)
+            continue;
+        if (errno != EIDRM && errno != EINVAL)
+            perror("msgsnd do magazynu");
+        break;
+    }
+}
+
 // Zamyka symulację w bezpiecznej kolejności: flaga końca, wybudzenie, SIGTERM, waitpid, usunięcie IPC
 void cleanup(ZasobyIPC &ipc)
 {
@@ -392,6 +414,7 @@ void cleanup(ZasobyIPC &ipc)
         ipc.shm->symulacja_trwa = false;
         odblokuj_semafory(ipc.sem_id);
         wyslij_do_kucharza(ipc.msg_kucharz_id, KUCHARZ_ZAMKNIJ);
+        wyslij_do_magazynu(ipc.msg_magazyn_id, MAGAZYN_ZAMKNIJ);
 
         pid_t obsluga[] = {ipc.shm->pid_kontrola, ipc.shm->pid_magazyn, ipc.shm->pid_kucharz};
         for (pid_t pid : obsluga)
@@ -450,7 +473,17 @@ void obsluz_flagi_sygnalow(ZasobyIPC &ipc)
     if (g_blokada_kantyny)
     {
         g_blokada_kantyny = 0;
-        printf("Flaga: SIGUSR2\n");
+        pid_t pid_mag = -1;
+        if (zmien_sem_shm(ipc.sem_id, -1))
+        {
+            ipc.shm->blokada_kantyny = true;
+            pid_mag = ipc.shm->pid_magazyn;
+            zmien_sem_shm(ipc.sem_id, 1);
+        }
+        // Bez pid > 0 kill() moglby trafic w cala grupe procesow
+        if (pid_mag > 0 && kill(pid_mag, SIGUSR2) == -1 && errno != ESRCH)
+            perror("kill SIGUSR2 magazyn");
+        loguj(ipc.sem_id, ipc.shm, "DYREKTOR", "SIGUSR2: przekazano blokade kantyny do magazynu");
     }
     if (g_ewakuacja)
     {
@@ -462,7 +495,6 @@ void obsluz_flagi_sygnalow(ZasobyIPC &ipc)
         g_dzieci_zakonczone = 0;
         zbierz_zombie();
     }
-    (void)ipc;
 }
 
 // Spi przez jeden tick (nanosleep); po sygnale obsluguje flagi i dosypia reszte czasu
