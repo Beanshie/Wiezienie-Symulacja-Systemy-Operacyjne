@@ -397,7 +397,73 @@ void cleanup(ZasobyIPC &ipc)
     sprzataj_ipc(ipc);
 }
 
-// Punkt wejścia Dyrektora (obecnie z tymczasową pętlą testową sygnałów)
+// Blokuje (delta = -1) lub odblokowuje (delta = 1) SEM_SHM z ponawianiem po EINTR
+bool zmien_sem_shm(int sem_id, short delta)
+{
+    struct sembuf op;
+    op.sem_num = static_cast<unsigned short>(SEM_SHM);
+    op.sem_op = delta;
+    op.sem_flg = 0;
+
+    while (semop(sem_id, &op, 1) == -1)
+    {
+        if (errno == EINTR)
+            continue;
+        perror("semop SEM_SHM");
+        return false;
+    }
+    return true;
+}
+
+// Reaguje na flagi ustawione w handlerze sygnalow
+void obsluz_flagi_sygnalow(ZasobyIPC &ipc)
+{
+    if (g_blokada_odwiedzin)
+    {
+        g_blokada_odwiedzin = 0;
+        printf("Flaga: SIGUSR1\n");
+    }
+    if (g_blokada_kantyny)
+    {
+        g_blokada_kantyny = 0;
+        printf("Flaga: SIGUSR2\n");
+    }
+    if (g_ewakuacja)
+    {
+        g_ewakuacja = 0;
+        printf("Flaga: SIGRTMIN\n");
+    }
+    if (g_dzieci_zakonczone)
+    {
+        g_dzieci_zakonczone = 0;
+        zbierz_zombie();
+    }
+    (void)ipc;
+}
+
+// Spi przez jeden tick (nanosleep); po sygnale obsluguje flagi i dosypia reszte czasu
+bool czekaj_tick(int tick_us, ZasobyIPC &ipc)
+{
+    struct timespec req, rem;
+    // rozbicie na sekundy i nanosekundy, bo tv_nsec musi byc < 1e9 (domyslny tick = 1e6 us)
+    req.tv_sec = tick_us / 1000000;
+    req.tv_nsec = (tick_us % 1000000) * 1000L;
+
+    while (nanosleep(&req, &rem) == -1)
+    {
+        if (errno != EINTR)
+        {
+            perror("nanosleep");
+            return false;
+        }
+        obsluz_flagi_sygnalow(ipc);
+        if (g_koniec_symulacji)
+            return false;
+        req = rem;
+    }
+    return true;
+}
+
 int main(int argc, char *argv[])
 {
     Konfiguracja konf = parsuj_argumenty(argc, argv);
@@ -410,36 +476,28 @@ int main(int argc, char *argv[])
 
     uruchom_obsluge(ipc);
 
-    printf("Dyrektor PID=%d | kontrola=%d magazyn=%d kucharz=%d | aktywne=%d\n",
+    printf("Dyrektor PID=%d | kontrola=%d magazyn=%d kucharz=%d | tick=%d\n",
            getpid(), ipc.shm->pid_kontrola, ipc.shm->pid_magazyn,
-           ipc.shm->pid_kucharz, ipc.shm->aktywne_procesy);
+           ipc.shm->pid_kucharz, konf.tick);
 
+    int licznik = 0;
     while (!g_koniec_symulacji)
     {
-        if (g_blokada_odwiedzin)
-        {
-            g_blokada_odwiedzin = 0;
-            printf("Flaga: SIGUSR1\n");
-        }
-        if (g_blokada_kantyny)
-        {
-            g_blokada_kantyny = 0;
-            printf("Flaga: SIGUSR2\n");
-        }
-        if (g_ewakuacja)
-        {
-            g_ewakuacja = 0;
-            printf("Flaga: SIGRTMIN\n");
-        }
-        if (g_dzieci_zakonczone)
-        {
-            g_dzieci_zakonczone = 0;
-            zbierz_zombie();
-        }
+        obsluz_flagi_sygnalow(ipc);
+        if (g_koniec_symulacji)
+            break;
 
-        if (!g_koniec_symulacji && !g_blokada_odwiedzin && !g_blokada_kantyny &&
-            !g_ewakuacja && !g_dzieci_zakonczone)
-            pause();
+        if (!czekaj_tick(konf.tick, ipc))
+            break;
+
+        if (!zmien_sem_shm(ipc.sem_id, -1))
+            break;
+        int aktywne = ipc.shm->aktywne_procesy;
+        if (!zmien_sem_shm(ipc.sem_id, 1))
+            break;
+
+        licznik++;
+        printf("Tick %d (aktywne=%d)\n", licznik, aktywne);
     }
 
     loguj(ipc.sem_id, ipc.shm, "DYREKTOR", "Zamykanie i usuwanie zasobow IPC (SIGINT)");

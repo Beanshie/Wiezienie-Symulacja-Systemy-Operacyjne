@@ -15,6 +15,7 @@
 #include <climits>
 #include <signal.h>
 #include <sys/wait.h>
+#include <time.h>
 
 // Liczba cel
 constexpr int P1_CELE_6OS = 10;
