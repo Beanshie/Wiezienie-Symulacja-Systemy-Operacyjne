@@ -213,6 +213,189 @@ bool pobierz_stan_wieznia(const ZasobyKontrola &ipc, pid_t pid_wieznia, StanKont
     return true;
 }
 
+// Sprawdza rzeczy wchodzacego wieznia i przekazuje ewentualny przemyt do magazynu
+void obsluz_wieznia(const ZasobyKontrola &ipc, const Komunikat &req)
+{
+    if (req.nadawca_pid <= 0)
+        return;
+
+    Komunikat odp;
+    memset(&odp, 0, sizeof(odp));
+    odp.mtype = MTYPE_KONTROLA_ODP_BASE + static_cast<long>(req.nadawca_pid);
+    odp.nadawca_pid = getpid();
+
+    char znalezione[128];
+    if (wykryj_niebezpieczne(req.opis, znalezione, sizeof(znalezione)) > 0)
+    {
+        Komunikat konf;
+        memset(&konf, 0, sizeof(konf));
+        konf.mtype = MTYPE_MAGAZYN_PROSBA;
+        konf.nadawca_pid = getpid();
+        konf.cel_id = static_cast<int>(req.nadawca_pid);
+        konf.typ_zdarzenia = MAGAZYN_KONFISKATA;
+        snprintf(konf.opis, sizeof(konf.opis), "%s", znalezione);
+        wyslij_komunikat(ipc.msg_magazyn_id, konf, "msgsnd konfiskata do magazynu");
+
+        odp.typ_zdarzenia = KONTROLA_ODP_KONFISKATA;
+        snprintf(odp.opis, sizeof(odp.opis), "Skonfiskowano: %.110s", znalezione);
+        loguj(ipc.sem_id, ipc.shm, "KONTROLA", "Skonfiskowano u wieznia PID=%d: %s",
+              static_cast<int>(req.nadawca_pid), znalezione);
+    }
+    else
+    {
+        odp.typ_zdarzenia = KONTROLA_ODP_OK;
+        snprintf(odp.opis, sizeof(odp.opis), "Brak niebezpiecznych przedmiotow");
+        loguj(ipc.sem_id, ipc.shm, "KONTROLA", "Wpuszczono wieznia PID=%d (czysto)",
+              static_cast<int>(req.nadawca_pid));
+    }
+    wyslij_komunikat(ipc.msg_kontrola_id, odp, "msgsnd odpowiedz kontrola");
+}
+
+// Weryfikuje goscia: blokada SIGUSR1, termin widzen, przemyt i dostepnosc wieznia
+void obsluz_goscia(const ZasobyKontrola &ipc, bool blokada_lokalna, const Komunikat &req)
+{
+    if (req.nadawca_pid <= 0)
+        return;
+
+    StanKontroli stan;
+    if (!pobierz_stan_wieznia(ipc, static_cast<pid_t>(req.cel_id), stan))
+        return;
+
+    Komunikat odp;
+    memset(&odp, 0, sizeof(odp));
+    odp.mtype = MTYPE_KONTROLA_ODP_BASE + static_cast<long>(req.nadawca_pid);
+    odp.nadawca_pid = getpid();
+    odp.cel_id = req.cel_id;
+
+    char znalezione[128];
+    if (blokada_lokalna || stan.blokada_odwiedzin || g_blokada_odwiedzin)
+    {
+        odp.typ_zdarzenia = KONTROLA_ODP_BLOKADA;
+        snprintf(odp.opis, sizeof(odp.opis), "Blokada odwiedzin (SIGUSR1)");
+        loguj(ipc.sem_id, ipc.shm, "KONTROLA", "Odrzucono goscia PID=%d: blokada odwiedzin (SIGUSR1)",
+              static_cast<int>(req.nadawca_pid));
+    }
+    else if (!czy_pora_widzen(stan.dzien_tyg, stan.godzina))
+    {
+        odp.typ_zdarzenia = KONTROLA_ODP_ODRZUT;
+        snprintf(odp.opis, sizeof(odp.opis), "Poza dniami lub godzinami widzen");
+        loguj(ipc.sem_id, ipc.shm, "KONTROLA", "Odrzucono goscia PID=%d: poza terminem widzen",
+              static_cast<int>(req.nadawca_pid));
+    }
+    else if (wykryj_niebezpieczne(req.opis, znalezione, sizeof(znalezione)) > 0)
+    {
+        odp.typ_zdarzenia = KONTROLA_ODP_ODRZUT;
+        snprintf(odp.opis, sizeof(odp.opis), "Niebezpieczny przedmiot: %.100s", znalezione);
+        loguj(ipc.sem_id, ipc.shm, "KONTROLA", "Odrzucono goscia PID=%d: przemyt (%s)",
+              static_cast<int>(req.nadawca_pid), znalezione);
+    }
+    else if (!stan.znaleziony || stan.w_izolatce)
+    {
+        odp.typ_zdarzenia = KONTROLA_ODP_ODRZUT;
+        const char *powod = !stan.znaleziony ? "brak w rejestrze" : "pobyt w izolatce";
+        snprintf(odp.opis, sizeof(odp.opis), "Wiezien niedostepny: %s", powod);
+        loguj(ipc.sem_id, ipc.shm, "KONTROLA", "Odrzucono goscia PID=%d: wiezien PID=%d (%s)",
+              static_cast<int>(req.nadawca_pid), req.cel_id, powod);
+    }
+    else
+    {
+        odp.typ_zdarzenia = KONTROLA_ODP_OK;
+        snprintf(odp.opis, sizeof(odp.opis), "Zgoda na widzenie");
+        loguj(ipc.sem_id, ipc.shm, "KONTROLA", "Wpuszczono goscia PID=%d na widzenie z PID=%d",
+              static_cast<int>(req.nadawca_pid), req.cel_id);
+    }
+    wyslij_komunikat(ipc.msg_kontrola_id, odp, "msgsnd odpowiedz kontrola");
+}
+
+// Rewiduje paczke: akceptuje wylacznie dla aktywnego wieznia z 1. pietra bez przemytu
+void obsluz_paczke(const ZasobyKontrola &ipc, const Komunikat &req)
+{
+    if (req.nadawca_pid <= 0)
+        return;
+
+    StanKontroli stan;
+    if (!pobierz_stan_wieznia(ipc, static_cast<pid_t>(req.cel_id), stan))
+        return;
+
+    Komunikat odp;
+    memset(&odp, 0, sizeof(odp));
+    odp.mtype = MTYPE_KONTROLA_ODP_BASE + static_cast<long>(req.nadawca_pid);
+    odp.nadawca_pid = getpid();
+    odp.cel_id = req.cel_id;
+
+    char znalezione[128];
+    if (!stan.znaleziony)
+    {
+        odp.typ_zdarzenia = KONTROLA_ODP_ODRZUT;
+        snprintf(odp.opis, sizeof(odp.opis), "Brak adresata w rejestrze");
+        loguj(ipc.sem_id, ipc.shm, "KONTROLA", "Odrzucono paczke od PID=%d: brak wieznia PID=%d",
+              static_cast<int>(req.nadawca_pid), req.cel_id);
+    }
+    else if (stan.pietro != 1)
+    {
+        odp.typ_zdarzenia = KONTROLA_ODP_ODRZUT;
+        snprintf(odp.opis, sizeof(odp.opis), "Paczki tylko dla 1. pietra");
+        loguj(ipc.sem_id, ipc.shm, "KONTROLA", "Odrzucono paczke od PID=%d: PID=%d na %d. pietrze",
+              static_cast<int>(req.nadawca_pid), req.cel_id, stan.pietro);
+    }
+    else if (wykryj_niebezpieczne(req.opis, znalezione, sizeof(znalezione)) > 0)
+    {
+        odp.typ_zdarzenia = KONTROLA_ODP_ODRZUT;
+        snprintf(odp.opis, sizeof(odp.opis), "Odrzucono: przemyt (%.100s)", znalezione);
+        loguj(ipc.sem_id, ipc.shm, "KONTROLA", "Odrzucono paczke od PID=%d dla PID=%d: przemyt (%s)",
+              static_cast<int>(req.nadawca_pid), req.cel_id, znalezione);
+    }
+    else
+    {
+        odp.typ_zdarzenia = KONTROLA_ODP_OK;
+        snprintf(odp.opis, sizeof(odp.opis), "Paczka przyjeta");
+        loguj(ipc.sem_id, ipc.shm, "KONTROLA", "Przepuszczono paczke od PID=%d dla PID=%d (1. pietro)",
+              static_cast<int>(req.nadawca_pid), req.cel_id);
+    }
+    wyslij_komunikat(ipc.msg_kontrola_id, odp, "msgsnd odpowiedz kontrola");
+}
+
+// Cenzuruje list przychodzacy lub wychodzacy dla osadzonych ze wszystkich pieter (1-3)
+void obsluz_list(const ZasobyKontrola &ipc, const Komunikat &req)
+{
+    if (req.nadawca_pid <= 0)
+        return;
+
+    bool wych = (req.typ_zdarzenia == KONTROLA_LIST_WYCH);
+    pid_t pid_osadzonego = wych ? req.nadawca_pid : static_cast<pid_t>(req.cel_id);
+
+    StanKontroli stan;
+    if (!pobierz_stan_wieznia(ipc, pid_osadzonego, stan))
+        return;
+
+    Komunikat odp;
+    memset(&odp, 0, sizeof(odp));
+    odp.mtype = MTYPE_KONTROLA_ODP_BASE + static_cast<long>(req.nadawca_pid);
+    odp.nadawca_pid = getpid();
+    odp.cel_id = static_cast<int>(pid_osadzonego);
+
+    if (!stan.znaleziony)
+    {
+        odp.typ_zdarzenia = KONTROLA_ODP_ODRZUT;
+        snprintf(odp.opis, sizeof(odp.opis), "Brak wieznia w rejestrze");
+        loguj(ipc.sem_id, ipc.shm, "KONTROLA", "Odrzucono list (%s): brak wieznia PID=%d",
+              wych ? "wych" : "przych", static_cast<int>(pid_osadzonego));
+    }
+    else if (ocenzuruj_tresc(req.opis, odp.opis, sizeof(odp.opis)) > 0)
+    {
+        odp.typ_zdarzenia = KONTROLA_ODP_OCENZUROWANO;
+        loguj(ipc.sem_id, ipc.shm, "KONTROLA", "Ocenzurowano list (%s) PID=%d (pietro %d)",
+              wych ? "wych" : "przych", static_cast<int>(pid_osadzonego), stan.pietro);
+    }
+    else
+    {
+        odp.typ_zdarzenia = KONTROLA_ODP_OK;
+        loguj(ipc.sem_id, ipc.shm, "KONTROLA", "Przepuszczono list (%s) PID=%d (pietro %d)",
+              wych ? "wych" : "przych", static_cast<int>(pid_osadzonego), stan.pietro);
+    }
+    wyslij_komunikat(ipc.msg_kontrola_id, odp, "msgsnd odpowiedz kontrola");
+}
+
 // Tymczasowy punkt wejscia procesu kontroli do weryfikacji podpiecia IPC
 int main()
 {
