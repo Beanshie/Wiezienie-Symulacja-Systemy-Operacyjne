@@ -11,6 +11,7 @@ struct ZasobyMagazyn
     PamiecDzielona *shm = nullptr;
 };
 
+// Handler sygnalow POSIX - ustawia wylacznie flagi (async-signal-safe)
 void obsluz_sygnal(int sig)
 {
     if (sig == SIGTERM)
@@ -42,6 +43,7 @@ void odlacz_ipc(ZasobyMagazyn &ipc)
     }
 }
 
+// Podpina sie do istniejacych zasobow IPC utworzonych przez Dyrektora (bez IPC_CREAT)
 ZasobyMagazyn podlacz_ipc()
 {
     ZasobyMagazyn ipc;
@@ -89,6 +91,7 @@ void wyslij_odpowiedz(int msg_id, const Komunikat &odp)
     }
 }
 
+// Szuka indeksu zajetego slotu depozytu dla podanego PID-u (-1 gdy brak)
 int znajdz_slot(const Depozyt depozyty[], pid_t pid)
 {
     for (int i = 0; i < MAX_WIEZNIOW; i++)
@@ -117,6 +120,7 @@ int znajdz_lub_utworz_slot(Depozyt depozyty[], pid_t pid)
     return -1;
 }
 
+// Przyjmuje depozyt nowego wieznia i odsyla potwierdzenie wydania wyposazenia
 void obsluz_depozyt(const ZasobyMagazyn &ipc, Depozyt depozyty[], const Komunikat &req)
 {
     if (req.nadawca_pid <= 0)
