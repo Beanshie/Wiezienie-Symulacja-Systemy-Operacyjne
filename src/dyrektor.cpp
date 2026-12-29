@@ -360,6 +360,29 @@ void odblokuj_semafory(int sem_id)
     }
 }
 
+// Wysyla komunikat sterujacy do kolejki Kucharza bez blokowania zegara
+void wyslij_do_kucharza(int msg_kucharz_id, int akcja, int nr_posilku = 0)
+{
+    if (msg_kucharz_id == -1)
+        return;
+
+    Komunikat msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.mtype = MTYPE_KUCHARZ_STER;
+    msg.nadawca_pid = getpid();
+    msg.cel_id = nr_posilku;
+    msg.typ_zdarzenia = akcja;
+
+    while (msgsnd(msg_kucharz_id, &msg, ROZMIAR_KOMUNIKATU, IPC_NOWAIT) == -1)
+    {
+        if (errno == EINTR)
+            continue;
+        if (errno != EIDRM && errno != EINVAL)
+            perror("msgsnd do kucharza");
+        break;
+    }
+}
+
 // Zamyka symulację w bezpiecznej kolejności: flaga końca, wybudzenie, SIGTERM, waitpid, usunięcie IPC
 void cleanup(ZasobyIPC &ipc)
 {
@@ -368,6 +391,7 @@ void cleanup(ZasobyIPC &ipc)
         // celowo bez SEM_SHM, żeby nie zawisnąć przy awaryjnym zamykaniu
         ipc.shm->symulacja_trwa = false;
         odblokuj_semafory(ipc.sem_id);
+        wyslij_do_kucharza(ipc.msg_kucharz_id, KUCHARZ_ZAMKNIJ);
 
         pid_t obsluga[] = {ipc.shm->pid_kontrola, ipc.shm->pid_magazyn, ipc.shm->pid_kucharz};
         for (pid_t pid : obsluga)
@@ -540,6 +564,19 @@ void petla_czasu(ZasobyIPC &ipc, const Konfiguracja &konf)
             printf("[ZEGAR] Dzien %d (%s) %02d:%02d\n",
                    dzien, DNI_TYG[dzien_tyg], godz, min);
         }
+
+        if (godz == 7 && min == 0)
+            wyslij_do_kucharza(ipc.msg_kucharz_id, KUCHARZ_START_POSILKU, 1);
+        else if (godz == 7 && min == 30)
+            wyslij_do_kucharza(ipc.msg_kucharz_id, KUCHARZ_KONIEC_POSILKU, 1);
+        else if (godz == 13 && min == 0)
+            wyslij_do_kucharza(ipc.msg_kucharz_id, KUCHARZ_START_POSILKU, 2);
+        else if (godz == 13 && min == 30)
+            wyslij_do_kucharza(ipc.msg_kucharz_id, KUCHARZ_KONIEC_POSILKU, 2);
+        else if (godz == 18 && min == 0)
+            wyslij_do_kucharza(ipc.msg_kucharz_id, KUCHARZ_START_POSILKU, 3);
+        else if (godz == 18 && min == 30)
+            wyslij_do_kucharza(ipc.msg_kucharz_id, KUCHARZ_KONIEC_POSILKU, 3);
     }
 }
 
