@@ -405,6 +405,28 @@ void wyslij_do_magazynu(int msg_magazyn_id, int akcja)
     }
 }
 
+// Wysyla komunikat sterujacy do kolejki Kontroli bez blokowania Dyrektora
+void wyslij_do_kontroli(int msg_kontrola_id, int akcja)
+{
+    if (msg_kontrola_id == -1)
+        return;
+
+    Komunikat msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.mtype = MTYPE_KONTROLA_STER;
+    msg.nadawca_pid = getpid();
+    msg.typ_zdarzenia = akcja;
+
+    while (msgsnd(msg_kontrola_id, &msg, ROZMIAR_KOMUNIKATU, IPC_NOWAIT) == -1)
+    {
+        if (errno == EINTR)
+            continue;
+        if (errno != EIDRM && errno != EINVAL)
+            perror("msgsnd do kontroli");
+        break;
+    }
+}
+
 // Zamyka symulację w bezpiecznej kolejności: flaga końca, wybudzenie, SIGTERM, waitpid, usunięcie IPC
 void cleanup(ZasobyIPC &ipc)
 {
@@ -415,6 +437,7 @@ void cleanup(ZasobyIPC &ipc)
         odblokuj_semafory(ipc.sem_id);
         wyslij_do_kucharza(ipc.msg_kucharz_id, KUCHARZ_ZAMKNIJ);
         wyslij_do_magazynu(ipc.msg_magazyn_id, MAGAZYN_ZAMKNIJ);
+        wyslij_do_kontroli(ipc.msg_kontrola_id, KONTROLA_ZAMKNIJ);
 
         pid_t obsluga[] = {ipc.shm->pid_kontrola, ipc.shm->pid_magazyn, ipc.shm->pid_kucharz};
         for (pid_t pid : obsluga)
@@ -468,7 +491,17 @@ void obsluz_flagi_sygnalow(ZasobyIPC &ipc)
     if (g_blokada_odwiedzin)
     {
         g_blokada_odwiedzin = 0;
-        printf("Flaga: SIGUSR1\n");
+        pid_t pid_kontr = -1;
+        if (zmien_sem_shm(ipc.sem_id, -1))
+        {
+            ipc.shm->blokada_odwiedzin = true;
+            pid_kontr = ipc.shm->pid_kontrola;
+            zmien_sem_shm(ipc.sem_id, 1);
+        }
+        // Bez pid > 0 kill() moglby trafic w cala grupe procesow
+        if (pid_kontr > 0 && kill(pid_kontr, SIGUSR1) == -1 && errno != ESRCH)
+            perror("kill SIGUSR1 kontrola");
+        loguj(ipc.sem_id, ipc.shm, "DYREKTOR", "SIGUSR1: przekazano blokade odwiedzin do kontroli");
     }
     if (g_blokada_kantyny)
     {

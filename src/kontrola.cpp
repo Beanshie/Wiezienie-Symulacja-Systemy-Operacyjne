@@ -396,14 +396,56 @@ void obsluz_list(const ZasobyKontrola &ipc, const Komunikat &req)
     wyslij_komunikat(ipc.msg_kontrola_id, odp, "msgsnd odpowiedz kontrola");
 }
 
-// Tymczasowy punkt wejscia procesu kontroli do weryfikacji podpiecia IPC
+// Glowna petla Kontroli: obsluga SIGUSR1 oraz blokujacy odbior zgloszen z kolejki IPC
 int main()
 {
     rejestruj_sygnaly();
     ZasobyKontrola ipc = podlacz_ipc();
+    bool blokada_odwiedzin = false;
+
     loguj(ipc.sem_id, ipc.shm, "KONTROLA", "Start procesu kontroli bezpieczenstwa");
+
     while (!g_koniec)
-        pause();
+    {
+        if (g_blokada_odwiedzin)
+        {
+            g_blokada_odwiedzin = 0;
+            if (!blokada_odwiedzin)
+            {
+                blokada_odwiedzin = true;
+                loguj(ipc.sem_id, ipc.shm, "KONTROLA", "SIGUSR1: zablokowano nowe odwiedziny");
+            }
+        }
+
+        Komunikat msg;
+        memset(&msg, 0, sizeof(msg));
+        // Ujemny msgtyp daje priorytet sterowaniu (1) nad zgloszeniami (2)
+        if (msgrcv(ipc.msg_kontrola_id, &msg, ROZMIAR_KOMUNIKATU, -MTYPE_KONTROLA_PROSBA, 0) == -1)
+        {
+            if (errno == EINTR)
+                continue;
+            if (errno == EIDRM || errno == EINVAL)
+                break;
+            perror("msgrcv kontrola");
+            break;
+        }
+        msg.opis[sizeof(msg.opis) - 1] = '\0';
+
+        if (msg.mtype == MTYPE_KONTROLA_STER && msg.typ_zdarzenia == KONTROLA_ZAMKNIJ)
+            break;
+        if (msg.mtype != MTYPE_KONTROLA_PROSBA)
+            continue;
+
+        if (msg.typ_zdarzenia == KONTROLA_WIEZIEN)
+            obsluz_wieznia(ipc, msg);
+        else if (msg.typ_zdarzenia == KONTROLA_GOSC_WIZYTA)
+            obsluz_goscia(ipc, blokada_odwiedzin, msg);
+        else if (msg.typ_zdarzenia == KONTROLA_PACZKA)
+            obsluz_paczke(ipc, msg);
+        else if (msg.typ_zdarzenia == KONTROLA_LIST_PRZYCH || msg.typ_zdarzenia == KONTROLA_LIST_WYCH)
+            obsluz_list(ipc, msg);
+    }
+
     loguj(ipc.sem_id, ipc.shm, "KONTROLA", "Koniec pracy kontroli bezpieczenstwa");
     odlacz_ipc(ipc);
     return 0;
