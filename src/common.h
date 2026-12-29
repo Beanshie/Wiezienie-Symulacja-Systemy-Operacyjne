@@ -120,6 +120,32 @@ struct Komunikat
     char opis[128];    // Dodatkowe dane tekstowe (bez std::string)
 };
 
+// Rozmiar danych komunikatu bez wymaganego pola long mtype
+constexpr size_t ROZMIAR_KOMUNIKATU = sizeof(Komunikat) - sizeof(long);
+
+// Typy komunikatow (mtype) dla kolejki Kucharza
+enum TypMsgKucharz : long
+{
+    MTYPE_KUCHARZ_STER = 1,     // od Dyrektora (wyzszy priorytet)
+    MTYPE_KUCHARZ_PROSBA = 2,   // prosby o posilek od wiezniow
+    MTYPE_KUCHARZ_ODP_BASE = 10 // odpowiedz: MTYPE_KUCHARZ_ODP_BASE + pid
+};
+
+// Kody zdarzen (typ_zdarzenia) w kolejce Kucharza
+enum AkcjaKucharz
+{
+    KUCHARZ_START_POSILKU = 1,  // cel_id = nr posilku (1..3)
+    KUCHARZ_KONIEC_POSILKU = 2, // cel_id = nr posilku (1..3)
+    KUCHARZ_ZAMKNIJ = 3,
+    KUCHARZ_PROSBA_STD = 4, // cel_id = pietro (1..3) lub CEL_IZOLATKA
+    KUCHARZ_PROSBA_ALT = 5, // cel_id = pietro (1..3) lub CEL_IZOLATKA
+    KUCHARZ_ODP_WYDANO = 6,
+    KUCHARZ_ODP_BRAK = 7,
+    KUCHARZ_ODP_ZAMKNIETY = 8
+};
+
+constexpr int CEL_IZOLATKA = 0; // wartosc cel_id dla dostawy do izolatki
+
 // Deklaracje wspólnych funkcji z src/common.cpp
 void sprawdz_blad(int wynik, const char *komunikat);
 bool semafor_op(int sem_id, int nr_semafora, short operacja);
