@@ -68,6 +68,85 @@ ZasobyMagazyn podlacz_ipc()
     return ipc;
 }
 
+struct Depozyt
+{
+    bool zajety;
+    pid_t pid;
+    char rzeczy[128];
+    char skonfiskowane[128];
+};
+
+// IPC_NOWAIT chroni magazyn przed zawieszeniem, gdy klient zniknie przed odczytem
+void wyslij_odpowiedz(int msg_id, const Komunikat &odp)
+{
+    while (msgsnd(msg_id, &odp, ROZMIAR_KOMUNIKATU, IPC_NOWAIT) == -1)
+    {
+        if (errno == EINTR)
+            continue;
+        if (errno != EIDRM && errno != EINVAL)
+            perror("msgsnd odpowiedz magazyn");
+        break;
+    }
+}
+
+int znajdz_slot(const Depozyt depozyty[], pid_t pid)
+{
+    for (int i = 0; i < MAX_WIEZNIOW; i++)
+        if (depozyty[i].zajety && depozyty[i].pid == pid)
+            return i;
+    return -1;
+}
+
+// Reuzywa slot, jesli Kontrola zdazyla juz przekazac konfiskate dla tego PID-u
+int znajdz_lub_utworz_slot(Depozyt depozyty[], pid_t pid)
+{
+    int idx = znajdz_slot(depozyty, pid);
+    if (idx != -1)
+        return idx;
+
+    for (int i = 0; i < MAX_WIEZNIOW; i++)
+    {
+        if (!depozyty[i].zajety)
+        {
+            memset(&depozyty[i], 0, sizeof(Depozyt));
+            depozyty[i].zajety = true;
+            depozyty[i].pid = pid;
+            return i;
+        }
+    }
+    return -1;
+}
+
+void obsluz_depozyt(const ZasobyMagazyn &ipc, Depozyt depozyty[], const Komunikat &req)
+{
+    if (req.nadawca_pid <= 0)
+        return;
+
+    Komunikat odp;
+    memset(&odp, 0, sizeof(odp));
+    odp.mtype = MTYPE_MAGAZYN_ODP_BASE + static_cast<long>(req.nadawca_pid);
+    odp.nadawca_pid = getpid();
+
+    int idx = znajdz_lub_utworz_slot(depozyty, req.nadawca_pid);
+    if (idx == -1)
+    {
+        odp.typ_zdarzenia = MAGAZYN_ODP_BRAK;
+        loguj(ipc.sem_id, ipc.shm, "MAGAZYN", "Brak miejsca na depozyt dla PID=%d",
+              static_cast<int>(req.nadawca_pid));
+    }
+    else
+    {
+        snprintf(depozyty[idx].rzeczy, sizeof(depozyty[idx].rzeczy), "%s", req.opis);
+        odp.typ_zdarzenia = MAGAZYN_ODP_OK;
+        snprintf(odp.opis, sizeof(odp.opis), "Wydano odziez i wyposazenie");
+        loguj(ipc.sem_id, ipc.shm, "MAGAZYN",
+              "Przyjeto depozyt od PID=%d (%s), wydano wyposazenie",
+              static_cast<int>(req.nadawca_pid),
+              depozyty[idx].rzeczy[0] ? depozyty[idx].rzeczy : "brak");
+    }
+    wyslij_odpowiedz(ipc.msg_magazyn_id, odp);
+}
+
 int main()
 {
     rejestruj_sygnaly();
