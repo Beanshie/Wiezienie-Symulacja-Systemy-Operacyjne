@@ -133,13 +133,81 @@ void rozpocznij_posilek(const ZasobyKucharz &ipc, StanPosilku &stan, int nr_posi
           nazwa_posilku(nr_posilku), stan.porcje_std, stan.porcje_alt);
 }
 
+// Obsluguje prosbe wieznia o posilek (stolowka P1/P2, dostawa P3 lub izolatka)
+void obsluz_prosbe(const ZasobyKucharz &ipc, StanPosilku &stan, const Komunikat &req)
+{
+    if (req.nadawca_pid <= 0)
+        return;
+
+    Komunikat odp;
+    memset(&odp, 0, sizeof(odp));
+    odp.mtype = MTYPE_KUCHARZ_ODP_BASE + static_cast<long>(req.nadawca_pid);
+    odp.nadawca_pid = getpid();
+    odp.cel_id = stan.nr_posilku;
+
+    bool dieta_alt = (req.typ_zdarzenia == KUCHARZ_PROSBA_ALT);
+    int &pula = dieta_alt ? stan.porcje_alt : stan.porcje_std;
+    int &wydane = dieta_alt ? stan.wydane_alt : stan.wydane_std;
+
+    if (!stan.aktywny)
+    {
+        odp.typ_zdarzenia = KUCHARZ_ODP_ZAMKNIETY;
+    }
+    else if (pula <= 0)
+    {
+        odp.typ_zdarzenia = KUCHARZ_ODP_BRAK;
+        loguj(ipc.sem_id, ipc.shm, "KUCHARZ", "Brak porcji %s (%s) dla PID=%d",
+              nazwa_posilku(stan.nr_posilku), dieta_alt ? "alt" : "std",
+              static_cast<int>(req.nadawca_pid));
+    }
+    else
+    {
+        pula--;
+        wydane++;
+        odp.typ_zdarzenia = KUCHARZ_ODP_WYDANO;
+        const char *tryb = (req.cel_id == CEL_IZOLATKA) ? "dostawa izolatka"
+                           : (req.cel_id == 3)          ? "dostawa cela"
+                                                        : "stolowka";
+        loguj(ipc.sem_id, ipc.shm, "KUCHARZ", "Wydano %s (%s, %s) dla PID=%d",
+              nazwa_posilku(stan.nr_posilku), dieta_alt ? "alt" : "std",
+              tryb, static_cast<int>(req.nadawca_pid));
+    }
+    wyslij_odpowiedz(ipc.msg_kucharz_id, odp);
+}
+
 int main()
 {
     rejestruj_sygnaly();
     ZasobyKucharz ipc = podlacz_ipc();
+    StanPosilku stan;
     loguj(ipc.sem_id, ipc.shm, "KUCHARZ", "Start procesu kucharza");
+
     while (!g_koniec)
-        pause();
+    {
+        Komunikat msg;
+        memset(&msg, 0, sizeof(msg));
+        // -MTYPE_KUCHARZ_PROSBA daje priorytet sterowaniu (1) nad prosbami (2)
+        if (msgrcv(ipc.msg_kucharz_id, &msg, ROZMIAR_KOMUNIKATU, -MTYPE_KUCHARZ_PROSBA, 0) == -1)
+        {
+            if (errno == EINTR)
+                continue;
+            if (errno == EIDRM || errno == EINVAL)
+                break;
+            perror("msgrcv kucharz");
+            break;
+        }
+        if (msg.mtype == MTYPE_KUCHARZ_STER && msg.typ_zdarzenia == KUCHARZ_START_POSILKU)
+            rozpocznij_posilek(ipc, stan, msg.cel_id);
+        else if (msg.mtype == MTYPE_KUCHARZ_STER && msg.typ_zdarzenia == KUCHARZ_KONIEC_POSILKU)
+            wyczysc_posilek(ipc, stan);
+        else if (msg.mtype == MTYPE_KUCHARZ_STER && msg.typ_zdarzenia == KUCHARZ_ZAMKNIJ)
+            break;
+        else if (msg.mtype == MTYPE_KUCHARZ_PROSBA)
+            obsluz_prosbe(ipc, stan, msg);
+    }
+
+    if (stan.aktywny)
+        wyczysc_posilek(ipc, stan);
     loguj(ipc.sem_id, ipc.shm, "KUCHARZ", "Koniec pracy kucharza");
     odlacz_ipc(ipc);
     return 0;
