@@ -464,6 +464,86 @@ bool czekaj_tick(int tick_us, ZasobyIPC &ipc)
     return true;
 }
 
+// Przesuwa zegar wirtualny w pamieci dzielonej o 10 minut pod ochrona SEM_SHM
+bool przesun_zegar(ZasobyIPC &ipc, int &dzien, int &dzien_tyg, int &godz, int &min)
+{
+    if (!zmien_sem_shm(ipc.sem_id, -1))
+        return false;
+
+    ipc.shm->minuta += 10;
+    if (ipc.shm->minuta >= 60)
+    {
+        ipc.shm->minuta = 0;
+        ipc.shm->godzina++;
+        if (ipc.shm->godzina >= 24)
+        {
+            ipc.shm->godzina = 0;
+            ipc.shm->dzien_symulacji++;
+            ipc.shm->dzien_tygodnia = (ipc.shm->dzien_tygodnia + 1) % 7;
+        }
+    }
+
+    dzien = ipc.shm->dzien_symulacji;
+    dzien_tyg = ipc.shm->dzien_tygodnia;
+    godz = ipc.shm->godzina;
+    min = ipc.shm->minuta;
+
+    return zmien_sem_shm(ipc.sem_id, 1);
+}
+
+// Glowna petla czasu symulacji: apel poranny (06:00), wieczorny (22:00) i koniec po konf.days
+void petla_czasu(ZasobyIPC &ipc, const Konfiguracja &konf)
+{
+    static const char *DNI_TYG[7] = {"Pon", "Wt", "Sr", "Czw", "Pt", "Sob", "Nd"};
+
+    int dzien = 1;
+    int dzien_tyg = 0;
+    int godz = 6;
+    int min = 0;
+
+    loguj(ipc.sem_id, ipc.shm, "DYREKTOR", "Apel poranny (dzien %d, %s %02d:%02d)",
+          dzien, DNI_TYG[dzien_tyg], godz, min);
+    printf("[ZEGAR] Dzien %d (%s) %02d:%02d - apel poranny\n",
+           dzien, DNI_TYG[dzien_tyg], godz, min);
+
+    while (!g_koniec_symulacji)
+    {
+        obsluz_flagi_sygnalow(ipc);
+        if (g_koniec_symulacji)
+            break;
+
+        if (!czekaj_tick(konf.tick, ipc))
+            break;
+
+        if (!przesun_zegar(ipc, dzien, dzien_tyg, godz, min))
+            break;
+
+        if (godz == 6 && min == 0)
+        {
+            loguj(ipc.sem_id, ipc.shm, "DYREKTOR", "Apel poranny (dzien %d, %s %02d:%02d)",
+                  dzien, DNI_TYG[dzien_tyg], godz, min);
+            printf("[ZEGAR] Dzien %d (%s) %02d:%02d - apel poranny\n",
+                   dzien, DNI_TYG[dzien_tyg], godz, min);
+        }
+        else if (godz == 22 && min == 0)
+        {
+            loguj(ipc.sem_id, ipc.shm, "DYREKTOR", "Apel wieczorny (dzien %d, %s %02d:%02d)",
+                  dzien, DNI_TYG[dzien_tyg], godz, min);
+            printf("[ZEGAR] Dzien %d (%s) %02d:%02d - apel wieczorny\n",
+                   dzien, DNI_TYG[dzien_tyg], godz, min);
+
+            if (dzien >= konf.days)
+                break;
+        }
+        else if (min == 0)
+        {
+            printf("[ZEGAR] Dzien %d (%s) %02d:%02d\n",
+                   dzien, DNI_TYG[dzien_tyg], godz, min);
+        }
+    }
+}
+
+// Punkt wejscia Dyrektora
 int main(int argc, char *argv[])
 {
     Konfiguracja konf = parsuj_argumenty(argc, argv);
@@ -476,31 +556,14 @@ int main(int argc, char *argv[])
 
     uruchom_obsluge(ipc);
 
-    printf("Dyrektor PID=%d | kontrola=%d magazyn=%d kucharz=%d | tick=%d\n",
+    printf("Dyrektor PID=%d | kontrola=%d magazyn=%d kucharz=%d | days=%d tick=%d\n",
            getpid(), ipc.shm->pid_kontrola, ipc.shm->pid_magazyn,
-           ipc.shm->pid_kucharz, konf.tick);
+           ipc.shm->pid_kucharz, konf.days, konf.tick);
 
-    int licznik = 0;
-    while (!g_koniec_symulacji)
-    {
-        obsluz_flagi_sygnalow(ipc);
-        if (g_koniec_symulacji)
-            break;
+    petla_czasu(ipc, konf);
 
-        if (!czekaj_tick(konf.tick, ipc))
-            break;
-
-        if (!zmien_sem_shm(ipc.sem_id, -1))
-            break;
-        int aktywne = ipc.shm->aktywne_procesy;
-        if (!zmien_sem_shm(ipc.sem_id, 1))
-            break;
-
-        licznik++;
-        printf("Tick %d (aktywne=%d)\n", licznik, aktywne);
-    }
-
-    loguj(ipc.sem_id, ipc.shm, "DYREKTOR", "Zamykanie i usuwanie zasobow IPC (SIGINT)");
+    loguj(ipc.sem_id, ipc.shm, "DYREKTOR", "Zamykanie i usuwanie zasobow IPC (%s)",
+          g_koniec_symulacji ? "SIGINT" : "koniec czasu");
     cleanup(ipc);
     printf("Po cleanup: shm_id=%d sem_id=%d\n", ipc.shm_id, ipc.sem_id);
     return 0;
