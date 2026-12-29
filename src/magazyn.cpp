@@ -147,6 +147,128 @@ void obsluz_depozyt(const ZasobyMagazyn &ipc, Depozyt depozyty[], const Komunika
     wyslij_odpowiedz(ipc.msg_magazyn_id, odp);
 }
 
+// Zapisuje przedmiot skonfiskowany przez Kontrole (bez odpowiedzi zwrotnej do kolejki)
+void obsluz_konfiskate(const ZasobyMagazyn &ipc, Depozyt depozyty[], const Komunikat &req)
+{
+    if (req.cel_id <= 0)
+        return;
+
+    int idx = znajdz_lub_utworz_slot(depozyty, static_cast<pid_t>(req.cel_id));
+    if (idx == -1)
+    {
+        loguj(ipc.sem_id, ipc.shm, "MAGAZYN", "Brak miejsca na konfiskate dla PID=%d", req.cel_id);
+        return;
+    }
+
+    const char *przedmiot = req.opis[0] ? req.opis : "nieznany";
+    char *cel = depozyty[idx].skonfiskowane;
+    size_t zajete = strlen(cel);
+    size_t max_len = sizeof(depozyty[idx].skonfiskowane);
+    // 3 bajty rezerwy na separator ", " i '\0'
+    if (zajete == 0)
+        snprintf(cel, max_len, "%s", przedmiot);
+    else if (zajete + 3 < max_len)
+        snprintf(cel + zajete, max_len - zajete, ", %.*s",
+                 static_cast<int>(max_len - zajete - 3), przedmiot);
+
+    loguj(ipc.sem_id, ipc.shm, "MAGAZYN", "Przyjeto konfiskate dla PID=%d: %s",
+          req.cel_id, przedmiot);
+}
+
+// Oddaje depozyt wiezniowi przy wyjsciu z zakladu i zwalnia jego slot w tablicy
+void obsluz_zwrot(const ZasobyMagazyn &ipc, Depozyt depozyty[], const Komunikat &req)
+{
+    if (req.nadawca_pid <= 0)
+        return;
+
+    Komunikat odp;
+    memset(&odp, 0, sizeof(odp));
+    odp.mtype = MTYPE_MAGAZYN_ODP_BASE + static_cast<long>(req.nadawca_pid);
+    odp.nadawca_pid = getpid();
+
+    int idx = znajdz_slot(depozyty, req.nadawca_pid);
+    if (idx == -1)
+    {
+        odp.typ_zdarzenia = MAGAZYN_ODP_BRAK;
+        loguj(ipc.sem_id, ipc.shm, "MAGAZYN", "Brak depozytu do zwrotu dla PID=%d",
+              static_cast<int>(req.nadawca_pid));
+    }
+    else
+    {
+        odp.typ_zdarzenia = MAGAZYN_ODP_OK;
+        snprintf(odp.opis, sizeof(odp.opis), "%s", depozyty[idx].rzeczy);
+        loguj(ipc.sem_id, ipc.shm, "MAGAZYN",
+              "Zwrocono depozyt PID=%d (rzeczy: %s, konfiskata: %s)",
+              static_cast<int>(req.nadawca_pid),
+              depozyty[idx].rzeczy[0] ? depozyty[idx].rzeczy : "brak",
+              depozyty[idx].skonfiskowane[0] ? depozyty[idx].skonfiskowane : "brak");
+        memset(&depozyty[idx], 0, sizeof(Depozyt));
+    }
+    wyslij_odpowiedz(ipc.msg_magazyn_id, odp);
+}
+
+// Realizuje zakup w kantynie po sprawdzeniu blokady SIGUSR2, izolatki i zakazu indywidualnego
+void obsluz_zakupy(const ZasobyMagazyn &ipc, bool blokada_lokalna, const Komunikat &req)
+{
+    if (req.nadawca_pid <= 0)
+        return;
+
+    Komunikat odp;
+    memset(&odp, 0, sizeof(odp));
+    odp.mtype = MTYPE_MAGAZYN_ODP_BASE + static_cast<long>(req.nadawca_pid);
+    odp.nadawca_pid = getpid();
+
+    bool blokada_shm = false, znaleziony = false, zakaz_ind = false, w_izolatce = false;
+
+    while (!semafor_op(ipc.sem_id, SEM_SHM, -1))
+        if (g_koniec)
+            return;
+
+    blokada_shm = ipc.shm->blokada_kantyny;
+    for (int i = 0; i < MAX_WIEZNIOW; i++)
+    {
+        if (ipc.shm->wiezniowie[i].aktywny && ipc.shm->wiezniowie[i].pid == req.nadawca_pid)
+        {
+            znaleziony = true;
+            zakaz_ind = ipc.shm->wiezniowie[i].zakaz_kantyny;
+            w_izolatce = ipc.shm->wiezniowie[i].w_izolatce;
+            break;
+        }
+    }
+    // Zwolnienie muteksu przed logowaniem, zeby nie trzymac dwoch semaforow naraz
+    while (!semafor_op(ipc.sem_id, SEM_SHM, 1))
+    {
+    }
+
+    if (blokada_lokalna || blokada_shm || g_blokada_kantyny)
+    {
+        odp.typ_zdarzenia = MAGAZYN_ODP_BLOKADA;
+        loguj(ipc.sem_id, ipc.shm, "MAGAZYN", "Odmowa zakupow PID=%d: blokada kantyny (SIGUSR2)",
+              static_cast<int>(req.nadawca_pid));
+    }
+    else if (!znaleziony)
+    {
+        odp.typ_zdarzenia = MAGAZYN_ODP_BRAK;
+        loguj(ipc.sem_id, ipc.shm, "MAGAZYN", "Odmowa zakupow PID=%d: brak w rejestrze",
+              static_cast<int>(req.nadawca_pid));
+    }
+    else if (zakaz_ind || w_izolatce)
+    {
+        odp.typ_zdarzenia = MAGAZYN_ODP_ZAKAZ_IND;
+        loguj(ipc.sem_id, ipc.shm, "MAGAZYN", "Odmowa zakupow PID=%d: %s",
+              static_cast<int>(req.nadawca_pid),
+              w_izolatce ? "pobyt w izolatce" : "indywidualny zakaz");
+    }
+    else
+    {
+        odp.typ_zdarzenia = MAGAZYN_ODP_OK;
+        snprintf(odp.opis, sizeof(odp.opis), "Zakupiono: %.110s", req.opis);
+        loguj(ipc.sem_id, ipc.shm, "MAGAZYN", "Zakup w kantynie PID=%d (%s)",
+              static_cast<int>(req.nadawca_pid), req.opis[0] ? req.opis : "standard");
+    }
+    wyslij_odpowiedz(ipc.msg_magazyn_id, odp);
+}
+
 int main()
 {
     rejestruj_sygnaly();
