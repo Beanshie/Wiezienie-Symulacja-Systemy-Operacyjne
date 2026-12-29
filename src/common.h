@@ -146,6 +146,28 @@ enum AkcjaKucharz
 
 constexpr int CEL_IZOLATKA = 0; // wartosc cel_id dla dostawy do izolatki
 
+// Typy komunikatow (mtype) dla kolejki Magazynu
+enum TypMsgMagazyn : long
+{
+    MTYPE_MAGAZYN_STER = 1,     // od Dyrektora (wyzszy priorytet)
+    MTYPE_MAGAZYN_PROSBA = 2,   // zgloszenia od wiezniow i kontroli
+    MTYPE_MAGAZYN_ODP_BASE = 10 // odpowiedz: MTYPE_MAGAZYN_ODP_BASE + pid
+};
+
+// Kody zdarzen (typ_zdarzenia) w kolejce Magazynu
+enum AkcjaMagazyn
+{
+    MAGAZYN_ZAMKNIJ = 1,
+    MAGAZYN_DEPOZYT = 2,    // opis = rzeczy osobiste
+    MAGAZYN_KONFISKATA = 3, // cel_id = PID wieznia, opis = przedmiot
+    MAGAZYN_ZAKUPY = 4,     // opis = nazwa towaru
+    MAGAZYN_ZWROT = 5,
+    MAGAZYN_ODP_OK = 6,
+    MAGAZYN_ODP_BLOKADA = 7,   // globalna blokada kantyny (SIGUSR2)
+    MAGAZYN_ODP_ZAKAZ_IND = 8, // zakaz indywidualny lub izolatka
+    MAGAZYN_ODP_BRAK = 9       // brak miejsca, depozytu lub wpisu w SHM
+};
+
 // Deklaracje wspólnych funkcji z src/common.cpp
 void sprawdz_blad(int wynik, const char *komunikat);
 bool semafor_op(int sem_id, int nr_semafora, short operacja);
