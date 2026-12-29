@@ -66,6 +66,73 @@ ZasobyKucharz podlacz_ipc()
     return ipc;
 }
 
+// Stan aktualnie wydawanego posilku (nr: 1=sniadanie, 2=obiad, 3=kolacja)
+struct StanPosilku
+{
+    bool aktywny = false;
+    int nr_posilku = 0;
+    int porcje_std = 0;
+    int porcje_alt = 0;
+    int wydane_std = 0;
+    int wydane_alt = 0;
+};
+
+// Zwraca nazwe posilku na podstawie numeru (1..3)
+const char *nazwa_posilku(int nr)
+{
+    if (nr == 1)
+        return "sniadanie";
+    if (nr == 2)
+        return "obiad";
+    if (nr == 3)
+        return "kolacja";
+    return "nieznany";
+}
+
+// Wysyla odpowiedz do wieznia bez blokowania Kucharza (IPC_NOWAIT)
+void wyslij_odpowiedz(int msg_id, const Komunikat &odp)
+{
+    while (msgsnd(msg_id, &odp, ROZMIAR_KOMUNIKATU, IPC_NOWAIT) == -1)
+    {
+        if (errno == EINTR)
+            continue;
+        if (errno != EIDRM && errno != EINVAL)
+            perror("msgsnd odpowiedz kucharz");
+        break;
+    }
+}
+
+// Zamyka biezacy posilek i loguje liczbe niewykorzystanych porcji
+void wyczysc_posilek(const ZasobyKucharz &ipc, StanPosilku &stan)
+{
+    if (!stan.aktywny)
+        return;
+
+    loguj(ipc.sem_id, ipc.shm, "KUCHARZ",
+          "Koniec posilku (%s): wydano std=%d alt=%d, wyczyszczono std=%d alt=%d",
+          nazwa_posilku(stan.nr_posilku), stan.wydane_std, stan.wydane_alt,
+          stan.porcje_std, stan.porcje_alt);
+    stan = StanPosilku{};
+}
+
+// Przygotowuje nowa pule porcji diety standardowej i alternatywnej
+void rozpocznij_posilek(const ZasobyKucharz &ipc, StanPosilku &stan, int nr_posilku)
+{
+    if (stan.aktywny)
+        wyczysc_posilek(ipc, stan);
+
+    stan.aktywny = true;
+    stan.nr_posilku = nr_posilku;
+    stan.porcje_std = MAX_WIEZNIOW;
+    stan.porcje_alt = (MAX_WIEZNIOW / 4) + 1;
+    stan.wydane_std = 0;
+    stan.wydane_alt = 0;
+
+    loguj(ipc.sem_id, ipc.shm, "KUCHARZ",
+          "Start posilku (%s): przygotowano std=%d alt=%d",
+          nazwa_posilku(nr_posilku), stan.porcje_std, stan.porcje_alt);
+}
+
 int main()
 {
     rejestruj_sygnaly();
